@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -19,6 +20,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
+import us.blindmint.codex.data.local.dto.BookEntity
+import us.blindmint.codex.data.util.CachedFileFactory
+import us.blindmint.codex.domain.library.category.Category
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -164,6 +168,71 @@ class CachedFileCacheTest {
             assertEquals("DIRECT_FD_COMIC_BYTES", content)
         }
         assertTrue(context.cacheDir.listFiles()?.none { it.name.startsWith("cached_") } ?: true)
+    }
+
+    @Test
+    fun `local file URI without builder reports real size, lastModified, and isDirectory`() {
+        val context = RuntimeEnvironment.getApplication()
+        val sourceFile = File.createTempFile("codex_meta_", ".pdf").apply {
+            writeBytes(ByteArray(4096) { 1 })
+            deleteOnExit()
+        }
+        val cachedFile = CachedFileCompat.fromUri(context, Uri.fromFile(sourceFile))
+        assertEquals(sourceFile.name, cachedFile.name)
+        assertEquals(4096L, cachedFile.size)
+        assertEquals(sourceFile.lastModified(), cachedFile.lastModified)
+        assertFalse(cachedFile.isDirectory)
+
+        val tempDir = File(context.cacheDir, "codex_dir_${System.nanoTime()}").apply {
+            mkdirs()
+            deleteOnExit()
+        }
+        val cachedDir = CachedFileCompat.fromUri(context, Uri.fromFile(tempDir))
+        assertTrue(cachedDir.isDirectory)
+    }
+
+    @Test
+    fun `evictCacheIfNeeded deletes oldest cached files while preserving active file and non-cached files`() {
+        val tempCache = File(RuntimeEnvironment.getApplication().cacheDir, "lru_test_${System.nanoTime()}").apply {
+            mkdirs()
+            deleteOnExit()
+        }
+        val oldest = File(tempCache, "cached_old.pdf").apply { writeBytes(ByteArray(100)); setLastModified(1000L) }
+        val middle = File(tempCache, "cached_mid.pdf").apply { writeBytes(ByteArray(100)); setLastModified(2000L) }
+        val newest = File(tempCache, "cached_new.pdf").apply { writeBytes(ByteArray(100)); setLastModified(3000L) }
+        val unrelated = File(tempCache, "coil_image_cache.bin").apply { writeBytes(ByteArray(500)); setLastModified(500L) }
+
+        CachedFile.evictCacheIfNeeded(tempCache, maxBytes = 150L, preserveFile = newest)
+
+        assertFalse(oldest.exists())
+        assertFalse(middle.exists())
+        assertTrue(newest.exists())
+        assertTrue(unrelated.exists())
+    }
+
+    @Test
+    fun `CachedFileFactory fromBookEntity queries display name for opaque content URIs`() {
+        val context = RuntimeEnvironment.getApplication()
+        val blobProvider = registerBlobProvider("test.opaque", context)
+        val uri = Uri.parse("content://test.opaque/document/msf%3A12345")
+        blobProvider.files[uri] = BlobDocumentProvider.Entry("My Book.epub", "DATA".toByteArray(), 999L)
+
+        val entity = BookEntity(
+            id = 1,
+            title = "My Book",
+            authors = emptyList(),
+            description = null,
+            filePath = uri.toString(),
+            scrollIndex = 0,
+            scrollOffset = 0,
+            progress = 0f,
+            image = null,
+            category = Category.READING
+        )
+
+        val cachedFile = CachedFileFactory.fromBookEntity(context, entity)
+        assertNotNull(cachedFile)
+        assertEquals("My Book.epub", cachedFile!!.name)
     }
 
     private fun registerBlobProvider(authority: String, context: Context): BlobDocumentProvider {

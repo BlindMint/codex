@@ -10,6 +10,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.net.toUri
 import us.blindmint.codex.data.local.dto.BookEntity
+import us.blindmint.codex.data.parser.FormatDetector
 import us.blindmint.codex.domain.file.CachedFile
 import us.blindmint.codex.domain.file.CachedFileCompat
 import us.blindmint.codex.domain.library.book.Book
@@ -56,8 +57,11 @@ object CachedFileFactory {
         
         val uri = filePath.toUri()
         return if (!uri.scheme.isNullOrBlank()) {
-            val name = if (uri.scheme == "content") {
-                uri.lastPathSegment?.let { Uri.decode(it) } ?: "unknown"
+            val candidateName = if (uri.scheme == "content") {
+                uri.lastPathSegment
+                    ?.let { Uri.decode(it) }
+                    ?.substringAfterLast('/')
+                    ?.takeIf { FormatDetector.detect(it) != FormatDetector.Format.UNKNOWN }
             } else {
                 uri.lastPathSegment ?: filePath.substringAfterLast(File.separator)
             }
@@ -65,7 +69,7 @@ object CachedFileFactory {
                 context = context,
                 uri = uri,
                 builder = CachedFileCompat.build(
-                    name = name,
+                    name = candidateName,
                     path = filePath,
                     isDirectory = false
                 )

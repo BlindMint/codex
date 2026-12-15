@@ -273,12 +273,14 @@ class CachedFile(
         }
 
         val cacheDir = context.cacheDir
+        if (!cacheDir.exists()) cacheDir.mkdirs()
         val fileName = buildCacheFileName()
         val cacheFile = File(cacheDir, fileName)
         val expectedSize = size
 
-        // If already cached and size matches (when known), return immediately
+        // If already cached and size matches (when known), refresh LRU mtime and return
         if (cacheFile.exists() && cacheFile.length() > 0 && (expectedSize <= 0L || cacheFile.length() == expectedSize)) {
+            cacheFile.setLastModified(System.currentTimeMillis())
             return cacheFile
         }
 
@@ -298,10 +300,13 @@ class CachedFile(
                 // Another concurrent load may have already renamed; check if cache is valid
                 tempFile.delete()
                 if (cacheFile.exists() && cacheFile.length() > 0 && (expectedSize <= 0L || cacheFile.length() == expectedSize)) {
+                    cacheFile.setLastModified(System.currentTimeMillis())
                     return cacheFile
                 }
                 throw IllegalStateException("Failed to rename .tmp file and no cached file exists.")
             }
+            cacheFile.setLastModified(System.currentTimeMillis())
+            evictCacheIfNeeded(cacheDir, preserveFile = cacheFile)
         } catch (e: Exception) {
             e.printStackTrace()
             tempFile.delete()
@@ -312,6 +317,17 @@ class CachedFile(
     }
 
     private fun getFileQueryParams(): QueryParams {
+        val localFile = resolveLocalFile()
+        if (localFile != null) {
+            val exists = localFile.exists()
+            return QueryParams(
+                name = builder?.name ?: localFile.name.ifBlank { "unknown_${UUID.randomUUID()}" },
+                size = builder?.size ?: if (exists) localFile.length() else 0L,
+                lastModified = builder?.lastModified ?: if (exists) localFile.lastModified() else 0L,
+                isDirectory = builder?.isDirectory ?: localFile.isDirectory
+            )
+        }
+
         val nameColumn = DocumentsContract.Document.COLUMN_DISPLAY_NAME
         val sizeColumn = DocumentsContract.Document.COLUMN_SIZE
         val lastModifiedColumn = DocumentsContract.Document.COLUMN_LAST_MODIFIED
@@ -401,7 +417,41 @@ class CachedFile(
     }
 
     private fun getFilePath(): String {
+        val localFile = resolveLocalFile()
+        if (localFile != null) return localFile.absolutePath.trimEnd('/')
         val tempFile = DocumentFileCompat.fromUri(context, uri)
         return tempFile?.getAbsolutePath(context)?.trimEnd('/') ?: ""
+    }
+
+    companion object {
+        const val MAX_CACHE_BYTES: Long = 256L * 1024L * 1024L
+
+        /**
+         * Enforces a bounded LRU disk budget for `cached_*` files in [cacheDir] without
+         * ever deleting [cacheDir] itself or unrelated caches (e.g. Coil/WebView).
+         */
+        fun evictCacheIfNeeded(
+            cacheDir: File,
+            maxBytes: Long = MAX_CACHE_BYTES,
+            preserveFile: File? = null
+        ) {
+            val entries = cacheDir.listFiles { file ->
+                file.isFile && file.name.startsWith("cached_") && !file.name.endsWith(".tmp")
+            } ?: return
+
+            var totalBytes = entries.sumOf { it.length() }
+            if (totalBytes <= maxBytes) return
+
+            val preservePath = preserveFile?.absolutePath
+            entries.sortBy { it.lastModified() }
+            for (file in entries) {
+                if (totalBytes <= maxBytes) break
+                if (file.absolutePath == preservePath) continue
+                val size = file.length()
+                if (file.delete()) {
+                    totalBytes -= size
+                }
+            }
+        }
     }
 }

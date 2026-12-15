@@ -515,6 +515,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun cleanupOrphanedImports() {
         lifecycleScope.launch(Dispatchers.IO) {
+            CachedFile.evictCacheIfNeeded(cacheDir)
             fileImportMutex.withLock {
                 try {
                     val importsDir = File(filesDir, "imports")

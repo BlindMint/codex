@@ -49,10 +49,15 @@ object CachedFileCompat {
                     val persistedUri = DocumentFileCompat.fromUri(context, it.uri)
                     val persistedUriPath = persistedUri?.getAbsolutePath(context)
 
+                    val normalizedParent = persistedUriPath?.trimEnd('/')
+                    val isUnderParent = !normalizedParent.isNullOrBlank() && (
+                        path.equals(normalizedParent, ignoreCase = true) ||
+                            path.startsWith("$normalizedParent/", ignoreCase = true)
+                        )
+
                     return@find !(persistedUri == null ||
                             !persistedUri.canRead() ||
-                            persistedUriPath.isNullOrBlank() ||
-                            !path.startsWith(persistedUriPath, ignoreCase = true))
+                            !isUnderParent)
                 } catch (e: Exception) {
                     e.printStackTrace()
                     return@find false

@@ -21,6 +21,8 @@ import android.provider.DocumentsContract
 import android.util.Log
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import us.blindmint.codex.domain.file.CachedFile
 import java.io.File
 import java.io.FileOutputStream
@@ -45,12 +47,14 @@ class CoverExtractor @Inject constructor(
         pageNumber: Int,
         maxWidth: Int = 800,
         maxHeight: Int = 1200
-    ): Bitmap? {
-        return try {
-            val rawFile = cachedFile.rawFile ?: return null
-            ParcelFileDescriptor.open(rawFile, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        try {
+            val pfd = cachedFile.openFileDescriptor()
+                ?: cachedFile.rawFile?.let { ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
+                ?: return@withContext null
+            pfd.use { fd ->
                 PdfRenderer(fd).use { renderer ->
-                    if (pageNumber < 0 || pageNumber >= renderer.pageCount) return null
+                    if (pageNumber < 0 || pageNumber >= renderer.pageCount) return@withContext null
 
                     renderer.openPage(pageNumber).use { page ->
                         val scale = minOf(
