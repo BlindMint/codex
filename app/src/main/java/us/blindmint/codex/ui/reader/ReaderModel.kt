@@ -22,8 +22,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -95,6 +97,37 @@ class ReaderModel @Inject constructor(
 
     private var scrollJob: Job? = null
     private var comicProgressSaveJob: Job? = null
+    private var progressJob: Job? = null
+    private var searchJob: Job? = null
+    private var activeListState: LazyListState? = null
+
+    private fun currentListState(): LazyListState = activeListState ?: _state.value.listState
+
+    private fun computeCumulativeChars(text: List<ReaderText>): Pair<List<Int>, Int> {
+        val cumulativeChars = text.scan(0) { acc, readerText ->
+            acc + when (readerText) {
+                is ReaderText.Text -> readerText.line.text.length
+                else -> 0
+            }
+        }
+        val totalChars = cumulativeChars.lastOrNull() ?: 0
+        return cumulativeChars to totalChars
+    }
+
+    private fun resolveInitialScrollPosition(
+        book: us.blindmint.codex.domain.library.book.Book,
+        textSize: Int
+    ): Pair<Int, Int> {
+        if (textSize <= 0) return 0 to 0
+        val lastIndex = textSize - 1
+        return if (book.scrollIndex > 0 || book.scrollOffset > 0) {
+            book.scrollIndex.coerceIn(0, lastIndex) to book.scrollOffset.coerceAtLeast(0)
+        } else if (book.progress > 0f) {
+            (book.progress * lastIndex).toInt().coerceIn(0, lastIndex) to 0
+        } else {
+            0 to 0
+        }
+    }
 
     fun onEvent(event: ReaderEvent) {
         viewModelScope.launch(eventJob + Dispatchers.Main) {
@@ -129,14 +162,7 @@ class ReaderModel @Inject constructor(
                         // Invalidate word cache when new text is loaded
                         invalidateWordCache()
 
-                        val cumulativeChars = text.scan(0) { acc, readerText ->
-                            acc + when (readerText) {
-                                is ReaderText.Text -> readerText.line.text.length
-                                else -> 0
-                            }
-                        }
-
-                        val totalChars = cumulativeChars.lastOrNull() ?: 0
+                        val (cumulativeChars, totalChars) = computeCumulativeChars(text)
 
                         _state.update {
                             it.copy(
@@ -161,62 +187,40 @@ class ReaderModel @Inject constructor(
                         HistoryScreen.refreshListChannel.trySend(0)
 
                         launch {
+                            val listState = currentListState()
                             snapshotFlow {
-                                _state.value.listState.layoutInfo.totalItemsCount
-                            }.collectLatest { itemsCount ->
-                                if (itemsCount == 0) return@collectLatest // Wait for list to start loading
+                                listState.layoutInfo.totalItemsCount
+                            }.first { it > 0 }
 
-                                _state.value.book.apply {
-                                    // Debug logging for progress loading
-                                    Log.d("READER", "Loading book: progress=$progress, scrollIndex=$scrollIndex, scrollOffset=$scrollOffset")
-                                    Log.d("READER", "Text has ${_state.value.text.size} items (lastIndex: ${_state.value.text.lastIndex})")
+                            val currentBook = _state.value.book
+                            val (finalScrollIndex, finalScrollOffset) = resolveInitialScrollPosition(
+                                book = currentBook,
+                                textSize = _state.value.text.size
+                            )
 
-                                    val finalScrollIndex: Int
-                                    val finalScrollOffset: Int
+                            listState.requestScrollToItem(
+                                finalScrollIndex,
+                                finalScrollOffset
+                            )
+                            updateChapter(index = finalScrollIndex)
 
-                                  if (scrollOffset > 0) {
-                                      // Normal reader saved precise position - use it
-                                      finalScrollIndex = scrollIndex
-                                      finalScrollOffset = scrollOffset
-                                      Log.d("READER", "Using saved position: scrollIndex=$finalScrollIndex, scrollOffset=$finalScrollOffset")
-                                  } else {
-                                      // Use progress as fraction of total text items
-                                      finalScrollIndex = (progress * _state.value.text.lastIndex).toInt()
-                                          .coerceIn(0, _state.value.text.lastIndex)
-                                      finalScrollOffset = 0
-                                      Log.d("READER", "Converting progress to position: progress=$progress * text.lastIndex=${_state.value.text.lastIndex} = $finalScrollIndex")
-                                  }
+                            // Wait briefly for scroll layout before hiding loading
+                            delay(200)
 
-                                    Log.d("READER", "Final scroll position: index=$finalScrollIndex, offset=$finalScrollOffset")
+                            _state.update {
+                                it.copy(
+                                    isLoading = false,
+                                    isScrollRestorationComplete = true,
+                                    errorMessage = null
+                                )
+                            }
 
-                                  _state.value.listState.requestScrollToItem(
-                                      finalScrollIndex,
-                                      finalScrollOffset
-                                  )
-                                  updateChapter(index = finalScrollIndex)
-
-                                   // Wait for scroll animation to complete before hiding loading
-                                   // Use a timeout to avoid indefinite waiting
-                                   delay(200)
-                              }
-
-                              _state.update {
-                                  it.copy(
-                                      isLoading = false,
-                                      isScrollRestorationComplete = true,
-                                      errorMessage = null
-                                  )
-                              }
-
-                                // Load bookmarks for the current book
-                                launch(Dispatchers.IO) {
-                                    val bookmarks = getBookmarksByBookId.execute(currentBookId)
-                                    _state.update {
-                                        it.copy(bookmarks = bookmarks)
-                                    }
+                            // Load bookmarks for the current book
+                            launch(Dispatchers.IO) {
+                                val bookmarks = getBookmarksByBookId.execute(currentBookId)
+                                _state.update {
+                                    it.copy(bookmarks = bookmarks)
                                 }
-
-                                return@collectLatest
                             }
                         }
                     }
@@ -236,7 +240,7 @@ class ReaderModel @Inject constructor(
                             it.copy(
                                 showMenu = event.show,
                                 showSearch = event.show && it.searchBarPersistent,
-                                checkpoint = _state.value.listState.run {
+                                checkpoint = currentListState().run {
                                     if (!event.show || !event.saveCheckpoint) return@run it.checkpoint
 
                                     Checkpoint(firstVisibleItemIndex, firstVisibleItemScrollOffset)
@@ -276,7 +280,7 @@ class ReaderModel @Inject constructor(
                                 return@launch
                             }
 
-                            listState.requestScrollToItem(chapterIndex)
+                            currentListState().requestScrollToItem(chapterIndex)
                             updateChapter(index = chapterIndex)
                             onEvent(
                                 ReaderEvent.OnChangeProgress(
@@ -292,7 +296,7 @@ class ReaderModel @Inject constructor(
                 is ReaderEvent.OnScrollToBookmark -> {
                     launch {
                         _state.value.apply {
-                            listState.requestScrollToItem(
+                            currentListState().requestScrollToItem(
                                 event.scrollIndex,
                                 event.scrollOffset
                             )
@@ -309,21 +313,51 @@ class ReaderModel @Inject constructor(
                 }
 
                 is ReaderEvent.OnScroll -> {
+                    _state.update {
+                        it.copy(
+                            book = it.book.copy(
+                                progress = event.progress
+                            )
+                        )
+                    }
                     scrollJob?.cancel()
                     scrollJob = launch {
-                        delay(300)
+                        if (!event.commit) {
+                            delay(150)
+                        }
                         yield()
 
                         val scrollTo = wordProgressToTextIndex(event.progress)
-                        _state.value.listState.requestScrollToItem(scrollTo)
+                        currentListState().requestScrollToItem(scrollTo)
                         updateChapter(scrollTo)
+
+                        if (event.commit) {
+                            val currentBook = _state.value.book
+                            _state.update {
+                                it.copy(
+                                    book = it.book.copy(
+                                        progress = event.progress,
+                                        scrollIndex = scrollTo,
+                                        scrollOffset = 0
+                                    )
+                                )
+                            }
+                            withContext(Dispatchers.IO) {
+                                bookRepository.updateNormalReaderProgress(
+                                    bookId = currentBook.id,
+                                    scrollIndex = scrollTo,
+                                    scrollOffset = 0,
+                                    progress = event.progress
+                                )
+                            }
+                        }
                     }
                 }
 
                 is ReaderEvent.OnRestoreCheckpoint -> {
                     launch {
                         _state.value.apply {
-                            listState.requestScrollToItem(
+                            currentListState().requestScrollToItem(
                                 checkpoint.index,
                                 checkpoint.offset
                             )
@@ -344,16 +378,21 @@ class ReaderModel @Inject constructor(
                     launch {
                         yield()
 
+                        progressJob?.cancel()
+                        progressJob = null
+                        scrollJob?.cancel()
+                        scrollJob = null
+                        comicProgressSaveJob?.cancel()
+                        comicProgressSaveJob = null
+
                         _state.update {
                             it.copy(
                                 lockMenu = true
                             )
                         }
 
-                        // Save position for text books
-                        // Use the progress already saved by the debounced scroll handler (which uses word-based calculation)
-                        // to avoid overwriting with less accurate simple index-based calculation
-                        _state.value.listState.apply {
+                        // Save position for text books, recomputing current progress from live scroll position
+                        currentListState().apply {
                             if (
                                 !_state.value.book.isPageBased &&
                                 !_state.value.isLoading &&
@@ -361,59 +400,62 @@ class ReaderModel @Inject constructor(
                                 _state.value.text.isNotEmpty() &&
                                 _state.value.errorMessage == null
                             ) {
-                                    val currentBook = _state.value.book
-                                    val rawIndex = _state.value.listState.firstVisibleItemIndex
-                                    val firstVisibleItemScrollOffset = _state.value.listState.firstVisibleItemScrollOffset
-                                    // Snap to paragraph start for consistency with the debounced progress handler
-                                    val snappedIndex = findNearestParagraphStart(rawIndex)
-                                    // Use the existing accurate progress from the book state (updated by debounced scroll handler)
-                                    // instead of recalculating which would overwrite with a less accurate value
-                                    val currentProgress = currentBook.progress
+                                val currentBook = _state.value.book
+                                val rawIndex = firstVisibleItemIndex
+                                val scrollOffset = firstVisibleItemScrollOffset
+                                val snappedIndex = findNearestParagraphStart(rawIndex)
+                                val rawProgress = calculateWordBasedProgress(snappedIndex)
+                                val isAtEnd = !canScrollForward && rawProgress > 0.9f
+                                val currentProgress = if (isAtEnd) 1f else rawProgress
 
-                                    _state.update {
-                                        it.copy(
-                                            book = it.book.copy(
-                                                scrollIndex = snappedIndex,
-                                                scrollOffset = firstVisibleItemScrollOffset
-                                            )
+                                _state.update {
+                                    it.copy(
+                                        book = it.book.copy(
+                                            progress = currentProgress,
+                                            scrollIndex = snappedIndex,
+                                            scrollOffset = scrollOffset
                                         )
-                                    }
+                                    )
+                                }
 
-                        bookRepository.updateNormalReaderProgress(
-                            bookId = currentBook.id,
-                            scrollIndex = snappedIndex,
-                            scrollOffset = firstVisibleItemScrollOffset,
-                            progress = currentProgress
-                        )
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    bookRepository.updateNormalReaderProgress(
+                                        bookId = currentBook.id,
+                                        scrollIndex = snappedIndex,
+                                        scrollOffset = scrollOffset,
+                                        progress = currentProgress
+                                    )
+                                }
                             }
                         }
 
                         // Save position for page-based books (comics and PDFs)
-                                // Only save if comic has finished loading
-                                if (_state.value.book.isPageBased && !_state.value.isLoading && _state.value.isScrollRestorationComplete) {
-                                    val currentBook = _state.value.book
-                                    val totalComicPages = _state.value.totalComicPages
-                                    val currentComicPage = _state.value.currentComicPage
-                                    
-                                    val newProgress = if (totalComicPages > 0) {
-                                        (currentComicPage + 1).toFloat() / totalComicPages
-                                    } else 0f
+                        if (_state.value.book.isPageBased && !_state.value.isLoading && _state.value.isScrollRestorationComplete) {
+                            val currentBook = _state.value.book
+                            val totalComicPages = _state.value.totalComicPages
+                            val currentComicPage = _state.value.currentComicPage
 
-                                    _state.update {
-                                        it.copy(
-                                            book = it.book.copy(
-                                                currentPage = currentComicPage,
-                                                lastPageRead = currentComicPage,
-                                                 progress = newProgress
-                                            )
-                                        )
-                                    }
+                            val newProgress = if (totalComicPages > 0) {
+                                (currentComicPage + 1).toFloat() / totalComicPages
+                            } else 0f
 
-                                    bookRepository.updateComicPdfProgress(
-                                        bookId = currentBook.id,
+                            _state.update {
+                                it.copy(
+                                    book = it.book.copy(
+                                        currentPage = currentComicPage,
                                         lastPageRead = currentComicPage,
                                         progress = newProgress
                                     )
+                                )
+                            }
+
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                bookRepository.updateComicPdfProgress(
+                                    bookId = currentBook.id,
+                                    lastPageRead = currentComicPage,
+                                    progress = newProgress
+                                )
+                            }
                         }
 
                         WindowCompat.getInsetsController(
@@ -649,26 +691,26 @@ class ReaderModel @Inject constructor(
                 }
 
                 is ReaderEvent.OnBookmarkSelection -> {
+                    val listState = currentListState()
+                    val scrollIndex = listState.firstVisibleItemIndex
+                    val scrollOffset = listState.firstVisibleItemScrollOffset
+                    val bookId = _state.value.book.id
+                    val selectedText = _state.value.textSelectionContext?.selectedText.orEmpty()
+                    val customName = event.customName
                     launch(Dispatchers.IO) {
-                        // Use the first visible item index as a proxy for page position
-                        val pageNumber = _state.value.listState.firstVisibleItemIndex
-
-                        val selectedText = _state.value.textSelectionContext?.selectedText.orEmpty()
-                        val customName = event.customName
-
                         val currentBookmark = us.blindmint.codex.domain.bookmark.Bookmark(
-                            bookId = _state.value.book.id,
-                            scrollIndex = _state.value.listState.firstVisibleItemIndex,
-                            scrollOffset = _state.value.listState.firstVisibleItemScrollOffset,
+                            bookId = bookId,
+                            scrollIndex = scrollIndex,
+                            scrollOffset = scrollOffset,
                             timestamp = System.currentTimeMillis(),
                             selectedText = selectedText,
                             customName = customName,
-                            pageNumber = pageNumber
+                            pageNumber = scrollIndex
                         )
                         insertBookmark.execute(currentBookmark)
 
                         // Reload bookmarks to update the list
-                        val bookmarks = getBookmarksByBookId.execute(_state.value.book.id)
+                        val bookmarks = getBookmarksByBookId.execute(bookId)
                         _state.update {
                             it.copy(
                                 bookmarks = bookmarks,
@@ -791,6 +833,8 @@ class ReaderModel @Inject constructor(
                 }
 
                 is ReaderEvent.OnHideSearch -> {
+                    searchJob?.cancel()
+                    searchJob = null
                     _state.update {
                         it.copy(
                             showSearch = false,
@@ -808,13 +852,18 @@ class ReaderModel @Inject constructor(
                         it.copy(searchQuery = event.query)
                     }
 
-                    // Then search in background
-                    launch(Dispatchers.Default) {
+                    searchJob?.cancel()
+                    searchJob = launch(Dispatchers.Default) {
                         val results = if (event.query.isBlank()) {
                             emptyList()
                         } else {
+                            delay(150)
+                            ensureActive()
                             searchInText(event.query)
                         }
+
+                        ensureActive()
+                        if (_state.value.searchQuery != event.query) return@launch
 
                         _state.update {
                             it.copy(
@@ -824,7 +873,9 @@ class ReaderModel @Inject constructor(
                         }
 
                         if (results.isNotEmpty()) {
-                            scrollToSearchResult(0)
+                            withContext(Dispatchers.Main) {
+                                scrollToSearchResult(0)
+                            }
                         }
                     }
                 }
@@ -1062,6 +1113,14 @@ class ReaderModel @Inject constructor(
 
             // If reusing existing text, don't reset the ViewModel state
             if (!reuseExistingText) {
+                progressJob?.cancel()
+                progressJob = null
+                scrollJob?.cancel()
+                scrollJob = null
+                searchJob?.cancel()
+                searchJob = null
+                comicProgressSaveJob?.cancel()
+                comicProgressSaveJob = null
                 eventJob.cancel()
                 resetJob?.cancel()
                 eventJob.join()
@@ -1082,15 +1141,11 @@ class ReaderModel @Inject constructor(
                         )
                     }
                 } else {
-                    // Fresh initialization - calculate initial scroll position from saved progress
-                    val (initialScrollIndex, initialScrollOffset) = if (book.scrollOffset > 0) {
-                        // Normal reader saved precise position - use it
-                        Log.d("READER", "Using saved position: scrollIndex=${book.scrollIndex}, scrollOffset=${book.scrollOffset}")
-                        Pair(book.scrollIndex, book.scrollOffset)
+                    // Fresh initialization - defer exact bounds clamping until text loads
+                    val (initialScrollIndex, initialScrollOffset) = if (book.scrollIndex > 0 || book.scrollOffset > 0) {
+                        Pair(book.scrollIndex, book.scrollOffset.coerceAtLeast(0))
                     } else {
-                        // Speed reader saved progress or no precise position - will convert after text loads
-                        Log.d("READER", "Will convert progress to position after text loads: progress=${book.progress}")
-                        Pair(-1, 0) // -1 indicates we need to calculate from progress after text is loaded
+                        Pair(-1, 0)
                     }
 
                     _state.update {
@@ -1109,10 +1164,8 @@ class ReaderModel @Inject constructor(
                             )
                         )
                     } else {
-                        // Load text directly and complete loading immediately.
-                        // Use captured bookId instead of _state.value.book.id to avoid
-                        // a race with resetScreen() which can reset state between dispatch.
-                        launch(Dispatchers.IO) {
+                        // Load text directly under eventJob so resetScreen()/new init() cancels it cleanly
+                        viewModelScope.launch(eventJob + Dispatchers.IO) {
                             val text = try {
                                 getText.execute(bookId)
                             } catch (e: Exception) {
@@ -1134,23 +1187,19 @@ class ReaderModel @Inject constructor(
                             }
 
                             systemBarsVisibility(
-                                show = false,
+                                show = !fullscreenMode,
                                 activity = activity
                             )
 
                             val lastOpened = getLatestHistory.execute(bookId)?.time
                             yield()
 
-                            // Calculate initial scroll position from progress if needed
-                            val finalInitialScrollIndex = if (_state.value.initialScrollIndex == -1 && text.isNotEmpty()) {
-                                // Convert progress to position
-                                val calculatedIndex = (book.progress * (text.size - 1)).toInt()
-                                    .coerceIn(0, text.size - 1)
-                                Log.d("READER", "Converting progress to position: progress=${book.progress} * text.lastIndex=${text.size - 1} = $calculatedIndex")
-                                calculatedIndex
-                            } else {
-                                _state.value.initialScrollIndex.coerceAtLeast(0)
-                            }
+                            invalidateWordCache()
+                            val (cumulativeChars, totalChars) = computeCumulativeChars(text)
+                            val (finalInitialScrollIndex, finalInitialScrollOffset) = resolveInitialScrollPosition(
+                                book = book,
+                                textSize = text.size
+                            )
 
                             _state.update {
                                 it.copy(
@@ -1159,9 +1208,13 @@ class ReaderModel @Inject constructor(
                                         lastOpened = lastOpened
                                     ),
                                     text = text,
+                                    totalChars = totalChars,
+                                    cumulativeChars = cumulativeChars,
                                     isLoading = false,
+                                    isScrollRestorationComplete = true,
                                     errorMessage = null,
-                                    initialScrollIndex = finalInitialScrollIndex
+                                    initialScrollIndex = finalInitialScrollIndex,
+                                    initialScrollOffset = finalInitialScrollOffset
                                 )
                             }
 
@@ -1226,6 +1279,10 @@ class ReaderModel @Inject constructor(
 
     @OptIn(FlowPreview::class)
     fun updateProgress(listState: LazyListState) {
+        activeListState = listState
+        progressJob?.cancel()
+        progressJob = null
+
         if (_state.value.isFileMissing) return
         // Skip if book is not loaded yet (empty/default book object)
         if (_state.value.book.id == -1 || _state.value.book.title.isBlank()) {
@@ -1234,26 +1291,17 @@ class ReaderModel @Inject constructor(
         }
 
         // Skip progress tracking for page-based formats (comics, PDFs) - they have their own tracking
-        Log.d("ReaderProgress", "updateProgress called for book: ${_state.value.book.title}")
-        Log.d("ReaderProgress", "  isComic: ${_state.value.book.isComic}")
-        Log.d("ReaderProgress", "  isPdf: ${_state.value.book.isPdf}")
-        Log.d("ReaderProgress", "  isPageBased: ${_state.value.book.isPageBased}")
-
         if (_state.value.book.isPageBased) {
-            Log.d("ReaderProgress", "  Skipping progress tracking for page-based book")
             return
         }
 
-        Log.d("ReaderProgress", "  Continuing with normal reader progress tracking")
-        
-        viewModelScope.launch(Dispatchers.Main) {
+        progressJob = viewModelScope.launch(Dispatchers.Main) {
             snapshotFlow {
                 listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
             }.distinctUntilChanged().debounce(300).collectLatest { (index, offset) ->
                 // Skip if book is not loaded or is page-based (comics/PDFs have their own tracking)
                 val currentBook = _state.value.book
                 if (currentBook.id == -1 || currentBook.title.isBlank() || currentBook.isPageBased) {
-                    Log.d("ReaderProgress", "Skipping progress update in collectLatest - book not loaded or is page-based")
                     return@collectLatest
                 }
 
@@ -1264,7 +1312,6 @@ class ReaderModel @Inject constructor(
                 // If can't scroll forward, we're at the end - set progress to 100%
                 // Guard: only snap to 100% if word-based progress is already past 90%
                 // to avoid falsely showing 100% when the list hasn't been laid out yet
-                // (canScrollForward is false before layout completes)
                 val rawProgress = calculateWordBasedProgress(snappedIndex)
                 val isAtEnd = !listState.canScrollForward && rawProgress > 0.9f
                 val wordBasedProgress = if (isAtEnd) {
@@ -1273,7 +1320,13 @@ class ReaderModel @Inject constructor(
                     rawProgress
                 }
 
-                if (wordBasedProgress == currentBook.progress) return@collectLatest
+                if (
+                    wordBasedProgress == currentBook.progress &&
+                    snappedIndex == currentBook.scrollIndex &&
+                    offset == currentBook.scrollOffset
+                ) {
+                    return@collectLatest
+                }
                 val (currentChapter, currentChapterProgress) = calculateCurrentChapter(snappedIndex)
 
                 Log.i(
@@ -1293,12 +1346,14 @@ class ReaderModel @Inject constructor(
                     )
                 }
 
-                bookRepository.updateNormalReaderProgress(
-                    bookId = currentBook.id,
-                    scrollIndex = snappedIndex,
-                    scrollOffset = offset,
-                    progress = wordBasedProgress
-                )
+                withContext(Dispatchers.IO) {
+                    bookRepository.updateNormalReaderProgress(
+                        bookId = currentBook.id,
+                        scrollIndex = snappedIndex,
+                        scrollOffset = offset,
+                        progress = wordBasedProgress
+                    )
+                }
             }
         }
     }
@@ -1517,11 +1572,13 @@ class ReaderModel @Inject constructor(
         }
     }
 
-    private fun searchInText(query: String): List<SearchResult> {
+    private suspend fun searchInText(query: String): List<SearchResult> {
         val results = mutableListOf<SearchResult>()
         val queryLower = query.lowercase()
+        val items = _state.value.text
 
-        _state.value.text.forEachIndexed { index, readerText ->
+        items.forEachIndexed { index, readerText ->
+            if (index and 63 == 0) yield()
             val text = when (readerText) {
                 is ReaderText.Text -> readerText.line.text
                 is Chapter -> readerText.title
@@ -1570,14 +1627,20 @@ class ReaderModel @Inject constructor(
         if (resultIndex !in results.indices) return
 
         val result = results[resultIndex]
-        _state.value.listState.requestScrollToItem(result.textIndex)
+        currentListState().requestScrollToItem(result.textIndex)
         updateChapter(result.textIndex)
     }
 
     fun resetScreen() {
-        android.util.Log.d("ReaderModel", "resetScreen() called - stacktrace:")
-        android.util.Log.d("ReaderModel", android.util.Log.getStackTraceString(Exception()))
         resetJob = viewModelScope.launch(Dispatchers.Main) {
+            progressJob?.cancel()
+            progressJob = null
+            scrollJob?.cancel()
+            scrollJob = null
+            searchJob?.cancel()
+            searchJob = null
+            comicProgressSaveJob?.cancel()
+            comicProgressSaveJob = null
             eventJob.cancel()
             eventJob = SupervisorJob()
 
@@ -1585,18 +1648,15 @@ class ReaderModel @Inject constructor(
             // Skip the state reset if init() is in progress or about to run.
             // This prevents corrupting state during reader-to-reader transitions.
             if (isInitializing) {
-                android.util.Log.d("ReaderModel", "resetScreen() skipped - isInitializing=true")
                 return@launch
             }
-            android.util.Log.d("ReaderModel", "resetScreen() executing state reset")
-            android.util.Log.d("ReaderModel", "  Current state before reset: currentComicPage=${_state.value.currentComicPage}, book=${_state.value.book.title}")
+            activeListState = null
             // Silently update library so progress indicators reflect the last session
             // without showing the pull-to-refresh spinner animation
             LibraryScreen.silentRefreshChannel.trySend(Unit)
             HistoryScreen.refreshListChannel.trySend(0)
             invalidateWordCache()
             _state.update { ReaderState() }
-            android.util.Log.d("ReaderModel", "resetScreen() state reset complete")
         }
     }
 

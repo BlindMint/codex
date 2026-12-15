@@ -65,7 +65,7 @@ fun ReaderBottomBar(
     comicProgressBarFontSize: androidx.compose.ui.unit.TextUnit = 8.sp,
     comicReadingDirection: String = "LTR"
 ) {
-    val firstVisibleItemIndex = remember {
+    val firstVisibleItemIndex = remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex
         }
@@ -82,10 +82,10 @@ fun ReaderBottomBar(
             }
         }
     }
-    val checkpointProgress = remember(checkpoint.index, text.lastIndex, book.isPageBased) {
+    val checkpointProgress = remember(checkpoint.index, text.size, book.isPageBased) {
         derivedStateOf {
-            if (book.isPageBased || text.isEmpty()) {
-                0f // Page-based formats don't use text-based checkpoints
+            if (book.isPageBased || text.size <= 1) {
+                0f // Page-based formats and single-item books don't use text-based checkpoint ratios
             } else {
                 (checkpoint.index / text.lastIndex.toFloat()) * 0.987f
             }

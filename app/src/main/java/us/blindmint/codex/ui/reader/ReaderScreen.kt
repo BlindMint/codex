@@ -376,6 +376,8 @@ data class ReaderScreen(
             state.value.book.progress,
             state.value.book.isPageBased,
             state.value.text,
+            state.value.totalChars,
+            state.value.cumulativeChars,
             mainState.value.progressCount,
             state.value.currentComicPage,
             state.value.totalComicPages
@@ -415,14 +417,21 @@ data class ReaderScreen(
                     }
 
                     ReaderProgressCount.QUANTITY -> {
-                        val index =
-                            (state.value.book.progress * state.value.text.lastIndex + 1).roundToInt()
-                        "$index / ${state.value.text.size}"
+                        if (state.value.text.isEmpty()) {
+                            "0 / 0"
+                        } else {
+                            val index =
+                                (state.value.book.progress * state.value.text.lastIndex + 1).roundToInt()
+                                    .coerceIn(1, state.value.text.size)
+                            "$index / ${state.value.text.size}"
+                        }
                     }
 
                     ReaderProgressCount.PAGE -> {
                         val totalChars = state.value.totalChars
-                        val currentIndex = (state.value.book.progress * state.value.text.lastIndex).roundToInt()
+                        val lastIndex = state.value.text.lastIndex.coerceAtLeast(0)
+                        val currentIndex = (state.value.book.progress * lastIndex).roundToInt()
+                            .coerceIn(0, lastIndex)
                         val currentChars = state.value.cumulativeChars.getOrElse(currentIndex + 1) { totalChars }
                         val currentPage = (currentChars / CHARACTERS_PER_PAGE) + 1
                         val totalPages = (totalChars / CHARACTERS_PER_PAGE) + 1
@@ -486,7 +495,7 @@ data class ReaderScreen(
                 )
             )
         }
-        LaunchedEffect(listState) {
+        LaunchedEffect(listState, state.value.book.id, state.value.isFileMissing) {
             screenModel.updateProgress(listState)
         }
 
@@ -552,6 +561,8 @@ data class ReaderScreen(
             ReaderContent(
             book = state.value.book,
             text = state.value.text,
+            totalChars = state.value.totalChars,
+            cumulativeChars = state.value.cumulativeChars,
             bottomSheet = state.value.bottomSheet,
             drawer = state.value.drawer,
             showComicSettingsInMenu = state.value.showComicSettingsInMenu,

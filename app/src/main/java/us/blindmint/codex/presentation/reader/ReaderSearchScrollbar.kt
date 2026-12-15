@@ -76,19 +76,23 @@ fun ReaderSearchScrollbar(
     }
 
     // Calculate viewport indicator position and size
-    val firstVisibleItemIndex by remember {
+    val firstVisibleItemIndex by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex }
     }
     val viewportStartRatio = remember(firstVisibleItemIndex, text.size) {
         if (text.isEmpty()) 0f else firstVisibleItemIndex.toFloat() / text.size.toFloat()
     }
 
-    val visibleItemsCount by remember {
+    val visibleItemsCount by remember(listState) {
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.size }
     }
     val viewportHeightRatio = remember(visibleItemsCount, text.size) {
         if (text.isEmpty()) 0f else min(visibleItemsCount.toFloat() / text.size.toFloat(), 1f)
     }
+
+    val latestText by rememberUpdatedState(text)
+    val latestOnScrollToPosition by rememberUpdatedState(onScrollToPosition)
+    val latestScrollbarSize by rememberUpdatedState(scrollbarSize)
 
     Box(
         modifier = Modifier
@@ -105,16 +109,17 @@ fun ReaderSearchScrollbar(
                 .onSizeChanged { scrollbarSize = it }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
-                        val scrollbarHeight = scrollbarSize.height.toFloat()
-                        if (scrollbarHeight > 0 && text.isNotEmpty()) {
+                        val scrollbarHeight = latestScrollbarSize.height.toFloat()
+                        val currentText = latestText
+                        if (scrollbarHeight > 0 && currentText.isNotEmpty()) {
                             val tapY = offset.y
-                            val relativePosition = tapY / scrollbarHeight
+                            val relativePosition = (tapY / scrollbarHeight).coerceIn(0f, 1f)
 
                             // Scroll to position in document based on tap location
-                            val targetIndex = (relativePosition * text.size).toInt()
-                                .coerceIn(0, text.lastIndex)
+                            val targetIndex = (relativePosition * currentText.lastIndex).toInt()
+                                .coerceIn(0, currentText.lastIndex)
 
-                            onScrollToPosition(targetIndex)
+                            latestOnScrollToPosition(targetIndex)
                         }
                     }
                 }
@@ -138,22 +143,26 @@ fun ReaderSearchScrollbar(
             )
         }
 
-        // Search result highlights - distribute evenly based on result index
+        // Search result highlights - positioned at each match's document location
         searchResults.forEachIndexed { index, result ->
             val isCurrent = index == currentSearchResultIndex
+            val markerHeight = if (isCurrent) 8.dp else 4.dp
+            val markerHeightPx = with(density) { markerHeight.toPx() }
 
-            // Position based on result index in search results (more accurate for scrolling)
-            val positionRatio = if (searchResults.isNotEmpty()) {
-                index.toFloat() / (searchResults.size - 1).toFloat()
-            } else 0f
+            val positionRatio = when {
+                text.size > 1 -> (result.textIndex.toFloat() / text.lastIndex.toFloat()).coerceIn(0f, 1f)
+                searchResults.size > 1 -> (index.toFloat() / (searchResults.size - 1).toFloat()).coerceIn(0f, 1f)
+                else -> 0f
+            }
+            val usableHeightPx = (scrollbarSize.height - markerHeightPx).coerceAtLeast(0f)
 
             // Visual highlight - no touch handling needed since scrollbar background handles it
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .width(64.dp)
-                    .offset(y = with(density) { (scrollbarSize.height * positionRatio).toDp() })
-                    .height(if (isCurrent) 8.dp else 4.dp)
+                    .offset(y = with(density) { (usableHeightPx * positionRatio).toDp() })
+                    .height(markerHeight)
                     .background(
                         color = searchHighlightColor.copy(alpha = searchScrollbarOpacity),
                         shape = MaterialTheme.shapes.small

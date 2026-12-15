@@ -51,6 +51,8 @@ import us.blindmint.codex.ui.settings.SettingsEvent
 fun ReaderContent(
     book: Book,
     text: List<ReaderText>,
+    totalChars: Int = 0,
+    cumulativeChars: List<Int> = emptyList(),
     bottomSheet: BottomSheet?,
     drawer: Drawer?,
     showComicSettingsInMenu: Boolean = false,
@@ -177,6 +179,8 @@ fun ReaderContent(
         ReaderScaffold(
             book = book,
             text = text,
+            totalChars = totalChars,
+            cumulativeChars = cumulativeChars,
             listState = listState,
             currentChapter = currentChapter,
             nestedScrollConnection = nestedScrollConnection,

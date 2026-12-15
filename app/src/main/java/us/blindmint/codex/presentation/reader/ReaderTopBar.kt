@@ -160,7 +160,7 @@ fun ReaderTopBar(
                     }
                 }
 
-                if (!book.isComic) {
+                if (!book.isPageBased) {
                     IconButton(
                         icon = Icons.Rounded.Search,
                         contentDescription = R.string.search_in_book_content_desc,

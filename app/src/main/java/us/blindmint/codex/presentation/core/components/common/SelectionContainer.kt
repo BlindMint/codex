@@ -22,6 +22,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
@@ -313,26 +314,31 @@ fun SelectionContainer(
 ) {
     val view = LocalView.current
     val context = LocalContext.current
+    val currentOnCopyRequested by rememberUpdatedState(onCopyRequested)
+    val currentOnShareRequested by rememberUpdatedState(onShareRequested)
+    val currentOnWebSearchRequested by rememberUpdatedState(onWebSearchRequested)
+    val currentOnTranslateRequested by rememberUpdatedState(onTranslateRequested)
+    val currentOnDictionaryRequested by rememberUpdatedState(onDictionaryRequested)
 
-    val selectionToolbar = remember {
+    val selectionToolbar = remember(view, context) {
         SelectionToolbar(
             view = view,
             context = context,
 
             onCopyRequest = {
-                onCopyRequested()
+                currentOnCopyRequested()
             },
             onShareRequest = {
-                onShareRequested(it)
+                currentOnShareRequested(it)
             },
             onWebSearchRequest = {
-                onWebSearchRequested(it)
+                currentOnWebSearchRequested(it)
             },
             onTranslateRequest = {
-                onTranslateRequested(it)
+                currentOnTranslateRequested(it)
             },
             onDictionaryRequest = {
-                onDictionaryRequested(it)
+                currentOnDictionaryRequested(it)
             }
         )
     }
@@ -366,11 +372,12 @@ fun SelectionContainerWithBottomSheet(
     content: @Composable (toolbarHidden: Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val currentOnTextSelected by rememberUpdatedState(onTextSelected)
 
-    val selectionToolbar = remember {
+    val selectionToolbar = remember(context) {
         BottomSheetSelectionToolbar(
             context = context,
-            onTextSelected = onTextSelected
+            onTextSelected = { currentOnTextSelected(it) }
         )
     }
     val isToolbarHidden = remember(selectionToolbar.status) {

@@ -32,6 +32,8 @@ data class TextSelectionContext(
 ) {
     companion object {
         private const val CONTEXT_WORD_COUNT = 3
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val NON_WORD_REGEX = Regex("[^\\w]")
 
         /**
          * Creates a TextSelectionContext from raw selected text and paragraph.
@@ -56,8 +58,8 @@ data class TextSelectionContext(
             }
 
             // Split both paragraph and selection into words
-            val paragraphWords = paragraphText.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            val selectionWords = trimmedSelection.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val paragraphWords = paragraphText.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+            val selectionWords = trimmedSelection.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
 
             if (paragraphWords.isEmpty()) {
                 // Empty paragraph, just return the selection
@@ -77,13 +79,17 @@ data class TextSelectionContext(
             var startWordIndex = -1
             var endWordIndex = -1
 
+            val normalizedSelectionWords = selectionWords.map {
+                it.replace(NON_WORD_REGEX, "").lowercase()
+            }
+            val normalizedParagraphWords = paragraphWords.map {
+                it.replace(NON_WORD_REGEX, "").lowercase()
+            }
+
             for (i in 0..paragraphWords.size - selectionWords.size) {
                 var matches = true
                 for (j in selectionWords.indices) {
-                    // Normalize words by removing punctuation and comparing
-                    val paragraphWord = paragraphWords[i + j].replace(Regex("[^\\w]"), "").lowercase()
-                    val selectionWord = selectionWords[j].replace(Regex("[^\\w]"), "").lowercase()
-                    if (paragraphWord != selectionWord) {
+                    if (normalizedParagraphWords[i + j] != normalizedSelectionWords[j]) {
                         matches = false
                         break
                     }
@@ -151,7 +157,7 @@ data class TextSelectionContext(
      * @return New TextSelectionContext with expanded selection, or this if no expansion possible
      */
     fun expandSelection(expandLeading: Boolean): TextSelectionContext {
-        val paragraphWords = paragraphText.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val paragraphWords = paragraphText.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
 
         return if (expandLeading && leadingContext.isNotEmpty()) {
             val newStartIndex = selectionStartIndex - 1

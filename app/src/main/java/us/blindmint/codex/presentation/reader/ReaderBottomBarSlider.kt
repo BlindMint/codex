@@ -11,6 +11,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import us.blindmint.codex.domain.library.book.Book
 import us.blindmint.codex.ui.reader.ReaderEvent
 
@@ -22,19 +27,24 @@ fun ReaderBottomBarSlider(
     scroll: (ReaderEvent.OnScroll) -> Unit,
     changeProgress: (ReaderEvent.OnChangeProgress) -> Unit
 ) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(book.progress) }
+
     Slider(
-        value = book.progress,
+        value = if (isDragging) dragValue else book.progress,
         enabled = !lockMenu,
-        onValueChange = {
+        onValueChange = { newProgress ->
             if (listState.layoutInfo.totalItemsCount > 0) {
-                scroll(ReaderEvent.OnScroll(it))
-                changeProgress(
-                    ReaderEvent.OnChangeProgress(
-                        progress = it,
-                        firstVisibleItemIndex = listState.firstVisibleItemIndex,
-                        firstVisibleItemOffset = 0
-                    )
-                )
+                isDragging = true
+                dragValue = newProgress
+                scroll(ReaderEvent.OnScroll(progress = newProgress, commit = false))
+            }
+        },
+        onValueChangeFinished = {
+            if (isDragging && listState.layoutInfo.totalItemsCount > 0) {
+                val finalProgress = dragValue
+                isDragging = false
+                scroll(ReaderEvent.OnScroll(progress = finalProgress, commit = true))
             }
         },
         colors = SliderDefaults.colors(

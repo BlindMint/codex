@@ -45,7 +45,8 @@ sealed class ReaderEvent {
     ) : ReaderEvent()
 
     data class OnScroll(
-        val progress: Float
+        val progress: Float,
+        val commit: Boolean = false
     ) : ReaderEvent()
 
     data object OnRestoreCheckpoint : ReaderEvent()

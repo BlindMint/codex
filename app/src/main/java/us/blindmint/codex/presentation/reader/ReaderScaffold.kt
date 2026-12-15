@@ -58,6 +58,8 @@ import us.blindmint.codex.ui.settings.SettingsEvent
 fun ReaderScaffold(
     book: Book,
     text: List<ReaderText>,
+    totalChars: Int = 0,
+    cumulativeChars: List<Int> = emptyList(),
     listState: LazyListState,
     currentChapter: Chapter?,
     nestedScrollConnection: NestedScrollConnection,
@@ -195,7 +197,7 @@ fun ReaderScaffold(
                 }
 
                 AnimatedVisibility(
-                    visible = isSearchVisible || (showMenu && searchBarPersistent),
+                    visible = !book.isPageBased && (isSearchVisible || (showMenu && searchBarPersistent)),
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {
@@ -303,7 +305,7 @@ fun ReaderScaffold(
          )
 
         // Search scrollbar - visible when search bar is active and setting is enabled
-        if (isSearchVisible && showSearchScrollbar) {
+        if (!book.isPageBased && isSearchVisible && showSearchScrollbar) {
             ReaderSearchScrollbar(
                 text = text,
                 listState = listState,
@@ -328,10 +330,12 @@ fun ReaderScaffold(
 
         // Search bottom panel
         ReaderSearchBottomPanel(
-            show = isSearchVisible,
+            show = !book.isPageBased && isSearchVisible,
             searchResults = searchResults,
             currentSearchResultIndex = currentSearchResultIndex,
             text = text,
+            totalChars = totalChars,
+            cumulativeChars = cumulativeChars,
             progressCount = progressCount,
             bottomBarHeight = bottomBarHeight,
             topBarHeight = topBarHeight,

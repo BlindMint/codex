@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CornerSize
 import us.blindmint.codex.domain.reader.ReaderProgressCount
 import us.blindmint.codex.domain.reader.ReaderText
 import us.blindmint.codex.domain.reader.SearchResult
+import us.blindmint.codex.presentation.core.constants.CHARACTERS_PER_PAGE
 import us.blindmint.codex.presentation.core.components.common.AnimatedVisibility
 import us.blindmint.codex.presentation.core.components.common.HighlightedText
 import us.blindmint.codex.ui.reader.ReaderEvent
@@ -46,6 +47,8 @@ fun ReaderSearchBottomPanel(
     searchResults: List<SearchResult>,
     currentSearchResultIndex: Int,
     text: List<ReaderText>,
+    totalChars: Int = 0,
+    cumulativeChars: List<Int> = emptyList(),
     progressCount: ReaderProgressCount,
     bottomBarHeight: Int,
     topBarHeight: Int,
@@ -112,6 +115,8 @@ fun ReaderSearchBottomPanel(
                         val progressText = calculateProgressForSearchResult(
                             result = result,
                             text = text,
+                            totalChars = totalChars,
+                            cumulativeChars = cumulativeChars,
                             progressCount = progressCount
                         )
 
@@ -196,14 +201,20 @@ private fun SearchResultText(
     )
 }
 
-private fun calculateProgressForSearchResult(
+internal fun calculateProgressForSearchResult(
     result: SearchResult,
     text: List<ReaderText>,
+    totalChars: Int = 0,
+    cumulativeChars: List<Int> = emptyList(),
     progressCount: ReaderProgressCount
 ): String {
     if (text.isEmpty()) return ""
 
-    val progress = result.textIndex.toFloat() / text.lastIndex.toFloat()
+    val progress = if (text.size > 1) {
+        (result.textIndex.toFloat() / text.lastIndex.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
     return when (progressCount) {
         ReaderProgressCount.PERCENTAGE -> {
@@ -213,22 +224,14 @@ private fun calculateProgressForSearchResult(
             "${result.textIndex + 1} / ${text.size}"
         }
         ReaderProgressCount.PAGE -> {
-            // Simplified page calculation - in a real implementation,
-            // you'd need the same CHARACTERS_PER_PAGE logic as in ReaderScreen
-            val totalChars = text.sumOf { readerText ->
-                when (readerText) {
-                    is ReaderText.Text -> readerText.line.text.length
-                    else -> 0
-                }
+            val effectiveTotalChars = if (totalChars > 0 || cumulativeChars.isNotEmpty()) {
+                totalChars
+            } else {
+                0
             }
-            val currentChars = text.take(result.textIndex + 1).sumOf { readerText ->
-                when (readerText) {
-                    is ReaderText.Text -> readerText.line.text.length
-                    else -> 0
-                }
-            }
-            val currentPage = (currentChars / 2000) + 1 // Approximate characters per page
-            val totalPages = (totalChars / 2000) + 1
+            val currentChars = cumulativeChars.getOrElse(result.textIndex + 1) { effectiveTotalChars }
+            val currentPage = (currentChars / CHARACTERS_PER_PAGE) + 1
+            val totalPages = (effectiveTotalChars / CHARACTERS_PER_PAGE) + 1
             "$currentPage / $totalPages"
         }
     }

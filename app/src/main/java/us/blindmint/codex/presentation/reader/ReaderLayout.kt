@@ -226,13 +226,23 @@ fun ReaderLayout(
 
     SelectionContainerWithBottomSheet(
         onTextSelected = { selectedText ->
-            // Build paragraph context from the text list
-            val paragraphContext = text.joinToString(" ") { item ->
-                when (item) {
-                    is ReaderText.Text -> item.line.text
-                    is ReaderText.Chapter -> item.title
-                    else -> ""
-                }
+            // Build paragraph context only from the currently visible items (+1 neighbor each side)
+            // to avoid joining/scanning the entire book on the Main thread.
+            val paragraphContext = if (text.isEmpty()) {
+                ""
+            } else {
+                val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+                val minVisible = visibleIndices.minOrNull() ?: listState.firstVisibleItemIndex
+                val maxVisible = visibleIndices.maxOrNull() ?: listState.firstVisibleItemIndex
+                val startIdx = (minVisible - 1).coerceIn(0, text.lastIndex)
+                val endIdx = (maxVisible + 1).coerceIn(startIdx, text.lastIndex)
+                (startIdx..endIdx).mapNotNull { idx ->
+                    when (val item = text.getOrNull(idx)) {
+                        is ReaderText.Text -> item.line.text
+                        is ReaderText.Chapter -> item.title
+                        else -> null
+                    }
+                }.joinToString(" ")
             }
 
             onTextSelected(
