@@ -8,7 +8,7 @@
 # - Runs unit tests (optional --skip-tests) and builds signed release APK
 # - Verifies APK signature and generates SHA256 checksum
 # - Creates git commit and annotated tag with changelog
-# - Pushes to all configured remotes (github, gitlab, codeberg)
+# - Pushes to all configured remotes (github, gitlab) # codeberg disabled
 # - Uploads APK + SHA256 to GitLab Generic Packages and creates GitLab Release
 #   directly via GitLab REST API (if GITLAB_TOKEN & GITLAB_PROJECT_ID set)
 #
@@ -48,7 +48,8 @@ README="${PROJECT_ROOT}/README.md"
 ENV_FILE="${PROJECT_ROOT}/.env"
 BACKUP_DIR="${PROJECT_ROOT}/.release_backup"
 LOGS_DIR="${PROJECT_ROOT}/logs"
-REMOTES=("github" "gitlab" "codeberg")
+# REMOTES=("github" "gitlab" "codeberg")
+REMOTES=("github" "gitlab")
 MAX_KEPT_LOGS=10
 MAX_KEPT_BACKUPS=5
 
@@ -722,8 +723,8 @@ update_readme() {
         return
     fi
 
-    # Anchored strictly to shields.io badge URLs so hyphens in GitLab URLs (/-/releases) are never touched
-    sed -E -i "s|(img\.shields\.io/badge/[^-]+-)v[0-9]+\.[0-9]+\.[0-9]+(-)|\1v${NEW_VERSION}\2|g" "${README}"
+    # Anchored strictly to shields.io badge URLs (skipping HTML-commented lines) so hyphens in GitLab URLs (/-/releases) are never touched
+    sed -E -i "/^<!--/!s|(img\.shields\.io/badge/[^-]+-)v[0-9]+\.[0-9]+\.[0-9]+(-)|\1v${NEW_VERSION}\2|g" "${README}"
 
     log_success "README.md updated"
 }
@@ -1328,12 +1329,13 @@ show_completion_summary() {
     echo "GitHub:"
     echo "  https://github.com/BlindMint/codex/releases/new?tag=v${NEW_VERSION}"
     echo ""
-    echo "Codeberg:"
-    echo "  https://codeberg.org/BlindMint/codex/releases/new?tag=v${NEW_VERSION}"
-    echo ""
+    # echo "Codeberg:"
+    # echo "  https://codeberg.org/BlindMint/codex/releases/new?tag=v${NEW_VERSION}"
+    # echo ""
 
     local apk_download_url="${GITLAB_DIRECT_APK_URL:-${GITLAB_APK_URL:-}}"
-    echo "Copy/Paste Release Content (GitHub / Codeberg):"
+    # echo "Copy/Paste Release Content (GitHub / Codeberg):"
+    echo "Copy/Paste Release Content (GitHub):"
     echo ""
     echo "# Release v${NEW_VERSION}"
     echo ""

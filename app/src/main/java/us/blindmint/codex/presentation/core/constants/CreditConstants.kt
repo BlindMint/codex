@@ -71,6 +71,7 @@ fun provideCredits() = listOf(
         ),
         website = "https://github.com/Kunzisoft/Github-badge"
     ),
+    /*
     Credit(
         name = "Codeberg Badge",
         source = "Codeberg",
@@ -79,4 +80,5 @@ fun provideCredits() = listOf(
         ),
         website = "https://codeberg.org/Codeberg/GetItOnCodeberg"
     ),
+    */
 )

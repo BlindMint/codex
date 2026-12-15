@@ -24,6 +24,7 @@ fun provideAboutBadges() = listOf(
         contentDescription = R.string.gitlab_badge,
         url = "https://gitlab.com/BlindMint/codex"
     ),
+    /*
     Badge(
         id = "codeberg",
         drawable = R.drawable.codeberg,
@@ -31,4 +32,5 @@ fun provideAboutBadges() = listOf(
         contentDescription = R.string.codeberg_badge,
         url = "https://codeberg.org/BlindMint/codex"
     ),
+    */
 )

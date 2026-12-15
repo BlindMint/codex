@@ -243,8 +243,8 @@
     <string name="dictionary_source_github_desc">Pre-built dictionary (~12 MB)</string>
     <string name="dictionary_source_gitlab">GitLab</string>
     <string name="dictionary_source_gitlab_desc">Pre-built dictionary (~12 MB)</string>
-    <string name="dictionary_source_codeberg">Codeberg</string>
-    <string name="dictionary_source_codeberg_desc">Pre-built dictionary (~12 MB)</string>
+    <!-- <string name="dictionary_source_codeberg">Codeberg</string> -->
+    <!-- <string name="dictionary_source_codeberg_desc">Pre-built dictionary (~12 MB)</string> -->
     <string name="dictionary_source_kaikki">Kaikki.org</string>
     <string name="dictionary_source_kaikki_desc">Wiktionary data (~28 MB, converts locally)</string>
     <string name="dictionary_sources_title">Choose Download Source</string>
@@ -611,7 +611,7 @@
     <string name="reddit_badge" translatable="false">Reddit</string>
     <string name="github_badge" translatable="false">GitHub</string>
     <string name="gitlab_badge" translatable="false">GitLab</string>
-    <string name="codeberg_badge" translatable="false">Codeberg</string>
+    <!-- <string name="codeberg_badge" translatable="false">Codeberg</string> -->
     <string name="tryzub_badge">Tryzub</string>
 
     <!-- Credits -->
