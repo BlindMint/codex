@@ -266,7 +266,8 @@ fun ReaderContent(
              comicProgressBarFontSize = comicProgressBarFontSize,
              comicReadingDirection = comicReadingDirection,
              isInverseColorEnabled = isInverseColorEnabled,
-             onToggleInverseColor = onToggleInverseColor
+             onToggleInverseColor = onToggleInverseColor,
+             hasActiveTextSelection = textSelectionContext != null
             )
     } else {
         ReaderErrorPlaceholder(

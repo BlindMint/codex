@@ -147,7 +147,8 @@ fun ReaderScaffold(
     comicProgressBarFontSize: TextUnit = 8.sp,
     comicReadingDirection: String = "LTR",
     isInverseColorEnabled: Boolean = false,
-    onToggleInverseColor: () -> Unit = {}
+    onToggleInverseColor: () -> Unit = {},
+    hasActiveTextSelection: Boolean = false
 ) {
     // State to track actual bar heights
     var topBarHeight by remember { mutableStateOf(0) }
@@ -297,7 +298,8 @@ fun ReaderScaffold(
              searchHighlightColor = searchHighlightColor,
              showSearch = isSearchVisible,
              isInverseColorEnabled = isInverseColorEnabled,
-             onToggleInverseColor = onToggleInverseColor
+             onToggleInverseColor = onToggleInverseColor,
+             hasActiveTextSelection = hasActiveTextSelection
          )
 
         // Search scrollbar - visible when search bar is active and setting is enabled

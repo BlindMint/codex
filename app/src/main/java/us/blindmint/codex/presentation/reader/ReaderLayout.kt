@@ -111,7 +111,8 @@ fun ReaderLayout(
     onReaderEvent: (ReaderEvent) -> Unit,
     searchQuery: String,
     searchHighlightColor: ComposeColor,
-    showSearch: Boolean = false
+    showSearch: Boolean = false,
+    hasActiveTextSelection: Boolean = false
 ) {
     val activity = LocalActivity.current
     val mainModel = hiltViewModel<MainModel>()
@@ -192,6 +193,7 @@ fun ReaderLayout(
                 comicScaleType = mainState.value.comicScaleType,
                 showMenu = showMenu,
                 showPageIndicator = !fullscreenMode,
+                hasActiveTextSelection = hasActiveTextSelection,
                 onLoadingComplete = {
                     onReaderEvent(ReaderEvent.OnComicLoadingComplete)
                 },
