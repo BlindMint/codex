@@ -8,7 +8,6 @@ package us.blindmint.codex.data.parser.opf
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -17,6 +16,7 @@ import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
+import us.blindmint.codex.data.parser.BitmapDecodeUtils
 import us.blindmint.codex.domain.opf.OpfMetadata
 import java.io.InputStream
 import java.text.SimpleDateFormat
@@ -40,12 +40,12 @@ class OpfParser @Inject constructor(
     companion object {
         private const val TAG = "OpfParser"
 
-        // Date formats commonly used in OPF files
-        private val DATE_FORMATS = listOf(
-            SimpleDateFormat("yyyy-MM-dd", Locale.US),
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US),
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssX", Locale.US),
-            SimpleDateFormat("yyyy", Locale.US)
+        // Date patterns commonly used in OPF files (instantiated per call for thread safety)
+        private val DATE_PATTERNS = listOf(
+            "yyyy-MM-dd'T'HH:mm:ssX",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd",
+            "yyyy"
         )
     }
 
@@ -67,8 +67,10 @@ class OpfParser @Inject constructor(
      */
     suspend fun parseFromInputStream(inputStream: InputStream): OpfMetadata? = withContext(Dispatchers.IO) {
         try {
-            val content = inputStream.bufferedReader().use { it.readText() }
-            parseFromString(content)
+            val document = inputStream.use { stream ->
+                Jsoup.parse(stream, null, "", Parser.xmlParser())
+            }
+            extractMetadata(document)
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing OPF from stream", e)
             null
@@ -169,10 +171,15 @@ class OpfParser @Inject constructor(
     }
 
     private fun extractCoverPath(document: Document): String? {
-        // Method 1: meta[name=cover] pointing to manifest item
-        val coverItemId = document.selectFirst("metadata meta[name=cover]")?.attr("content")
+        // Method 1: meta[name=cover] pointing to manifest item (attribute equality avoids CSS selector crash)
+        val coverItemId = document.select("metadata meta")
+            .firstOrNull { it.attr("name").equals("cover", ignoreCase = true) }
+            ?.attr("content")
+            ?.trim()
         if (!coverItemId.isNullOrBlank()) {
-            val coverHref = document.selectFirst("manifest item[id=$coverItemId]")?.attr("href")
+            val coverHref = document.select("manifest item")
+                .firstOrNull { it.attr("id") == coverItemId }
+                ?.attr("href")
             if (!coverHref.isNullOrBlank()) {
                 return coverHref
             }
@@ -200,10 +207,14 @@ class OpfParser @Inject constructor(
 
     private fun parseDateToEpoch(dateStr: String?): Long? {
         if (dateStr.isNullOrBlank()) return null
+        val trimmed = dateStr.trim()
 
-        for (format in DATE_FORMATS) {
+        for (pattern in DATE_PATTERNS) {
             try {
-                return format.parse(dateStr)?.time
+                val formatter = SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                }
+                return formatter.parse(trimmed)?.time
             } catch (_: Exception) {
                 // Try next format
             }
@@ -216,29 +227,28 @@ class OpfParser @Inject constructor(
      */
     suspend fun loadCoverImage(opfFolder: DocumentFile, coverPath: String?): Bitmap? = withContext(Dispatchers.IO) {
         try {
+            val files = opfFolder.listFiles()
             // Find the cover file in the folder
             val coverFile = if (coverPath.isNullOrBlank()) {
                 null
             } else {
                 val coverFileName = coverPath.substringAfterLast("/")
-                opfFolder.listFiles().find { file ->
+                files.find { file ->
                     file.name.equals(coverFileName, ignoreCase = true) ||
                         file.name.equals(coverPath, ignoreCase = true)
                 }
             }
 
-            if (coverFile != null) {
-                context.contentResolver.openInputStream(coverFile.uri)?.use { inputStream ->
-                    BitmapFactory.decodeStream(inputStream)
-                }
-            } else {
-                // Try common cover names as fallback
+            val targetFile = coverFile ?: run {
                 val commonCoverNames = setOf("cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.gif")
-                val fallback = opfFolder.listFiles().firstOrNull {
-                    it.name?.lowercase() in commonCoverNames
-                } ?: return@withContext null
-                context.contentResolver.openInputStream(fallback.uri)?.use(BitmapFactory::decodeStream)
-            }
+                files.firstOrNull { it.name?.lowercase() in commonCoverNames }
+            } ?: return@withContext null
+
+            BitmapDecodeUtils.decodeSampledStream(
+                openStream = { context.contentResolver.openInputStream(targetFile.uri) },
+                maxWidth = BitmapDecodeUtils.MAX_COVER_WIDTH,
+                maxHeight = BitmapDecodeUtils.MAX_COVER_HEIGHT
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Error loading cover image: $coverPath", e)
             null

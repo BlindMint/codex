@@ -7,21 +7,17 @@
 package us.blindmint.codex.data.parser.epub
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
-import us.blindmint.codex.R
 import us.blindmint.codex.data.parser.BaseFileParser
+import us.blindmint.codex.data.parser.BitmapDecodeUtils
 import us.blindmint.codex.data.parser.BookFactory
 import us.blindmint.codex.domain.file.CachedFile
 import us.blindmint.codex.domain.library.book.BookWithCover
 import us.blindmint.codex.domain.library.category.Category
-import us.blindmint.codex.domain.ui.UIText
 import java.io.File
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 import java.util.zip.ZipFile
 import javax.inject.Inject
 
@@ -54,11 +50,12 @@ class EpubFileParser @Inject constructor() : BaseFileParser() {
             }
 
             withContext(Dispatchers.IO) {
-                ZipFile(rawFile).use { zip ->
+                BitmapDecodeUtils.openZipFile(rawFile).use { zip ->
                     android.util.Log.d(tag, "Opened ZIP file, looking for OPF entries")
-                    val opfFiles = zip.entries().asSequence().filter { entry ->
+                    val allEntries = zip.entries().asSequence().toList()
+                    val opfFiles = allEntries.filter { entry ->
                         entry.name.endsWith(".opf", ignoreCase = true)
-                    }.toList()
+                    }
                     android.util.Log.d(tag, "Found ${opfFiles.size} OPF files: ${opfFiles.map { it.name }}")
 
                     val declaredOpfPath = zip.getEntry("META-INF/container.xml")?.let { containerEntry ->
@@ -67,7 +64,7 @@ class EpubFileParser @Inject constructor() : BaseFileParser() {
                                 .selectFirst("rootfile")
                                 ?.attr("full-path")
                         }
-                    }?.takeIf { it.isNotBlank() }
+                    }?.takeIf { it.isNotBlank() }?.let { BitmapDecodeUtils.safeUrlDecode(it) }
                     val opfEntry = opfFiles.firstOrNull {
                         it.name.equals(declaredOpfPath, ignoreCase = true)
                     } ?: opfFiles.firstOrNull() ?: run {
@@ -76,57 +73,57 @@ class EpubFileParser @Inject constructor() : BaseFileParser() {
                     }
 
                     android.util.Log.d(tag, "Using OPF file: ${opfEntry.name}")
-                    val opfContent = zip
-                        .getInputStream(opfEntry)
-                        .bufferedReader()
-                        .use { it.readText() }
-                    android.util.Log.d(tag, "OPF content length: ${opfContent.length}")
-                    val document = Jsoup.parse(opfContent)
+                    val document = zip.getInputStream(opfEntry).use { input ->
+                        Jsoup.parse(input, null, "", Parser.xmlParser())
+                    }
 
-                    val title = document.select("metadata > dc|title").text().trim().run {
+                    val title = document.selectFirst("metadata dc|title, metadata title")?.text()?.trim().orEmpty().run {
                         ifBlank {
                             cachedFile.name.substringBeforeLast(".").trim()
                         }
                     }
 
-                    val authors = document.select("metadata > dc|creator").text().trim().run {
-                        if (isBlank()) {
-                            emptyList()
-                        } else {
-                            listOf(this)
-                        }
-                    }
+                    val authors = document.select("metadata dc|creator, metadata creator")
+                        .map { it.text().trim() }
+                        .filter { it.isNotBlank() }
+                        .distinct()
 
-                    val description = Jsoup.parse(
-                        document.select("metadata > dc|description").text()
-                    ).text().run {
-                        ifBlank {
-                            null
-                        }
-                    }
+                    val description = document.selectFirst("metadata dc|description, metadata description")
+                        ?.text()
+                        ?.let { Jsoup.parse(it).text().trim() }
+                        ?.takeIf { it.isNotBlank() }
 
                     val manifestItems = document.select("manifest > item")
-                    val coverId = document.selectFirst("metadata > meta[name=cover]")
+                    val coverId = document.select("metadata meta")
+                        .firstOrNull { it.attr("name").equals("cover", ignoreCase = true) }
                         ?.attr("content")
                         ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+
                     val coverImage = manifestItems.firstOrNull { item ->
                         item.attr("properties").split(Regex("\\s+")).any {
                             it.equals("cover-image", ignoreCase = true)
                         }
                     }?.attr("href")?.takeIf { it.isNotBlank() }
-                        ?: manifestItems.firstOrNull { item ->
-                            coverId != null && item.attr("id") == coverId
-                        }?.attr("href")?.takeIf { it.isNotBlank() }
-                        ?: manifestItems.firstOrNull { item ->
-                            item.attr("media-type").startsWith("image/")
-                        }?.attr("href")?.takeIf { it.isNotBlank() }
-                        ?: document.selectFirst("guide > reference[type=cover]")
-                            ?.attr("href")?.takeIf { it.isNotBlank() }
+                        ?: coverId?.let { id ->
+                            manifestItems.firstOrNull { item ->
+                                item.attr("id") == id &&
+                                    (item.attr("media-type").isBlank() ||
+                                        item.attr("media-type").startsWith("image/", ignoreCase = true))
+                            }?.attr("href")?.takeIf { it.isNotBlank() }
+                                ?: manifestItems.firstOrNull { item ->
+                                    item.attr("media-type").startsWith("image/", ignoreCase = true) &&
+                                        item.attr("href").equals(id, ignoreCase = true)
+                                }?.attr("href")?.takeIf { it.isNotBlank() }
+                        }
                         ?: manifestItems.firstOrNull { item ->
                             val id = item.attr("id").lowercase()
                             val href = item.attr("href").lowercase()
-                            item.attr("media-type").startsWith("image/") &&
+                            item.attr("media-type").startsWith("image/", ignoreCase = true) &&
                                 (id.contains("cover") || href.contains("cover") || href.contains("front"))
+                        }?.attr("href")?.takeIf { it.isNotBlank() }
+                        ?: manifestItems.firstOrNull { item ->
+                            item.attr("media-type").startsWith("image/", ignoreCase = true)
                         }?.attr("href")?.takeIf { it.isNotBlank() }
 
                     book = BookFactory.createWithDefaults(
@@ -135,7 +132,7 @@ class EpubFileParser @Inject constructor() : BaseFileParser() {
                         description = description,
                         filePath = cachedFile.uri.toString(),
                         category = Category.entries[0],
-                        coverImage = extractCoverImageBitmap(rawFile, opfEntry.name, coverImage)
+                        coverImage = extractCoverImageBitmap(zip, allEntries, opfEntry.name, coverImage)
                     )
                 }
             }
@@ -147,7 +144,8 @@ class EpubFileParser @Inject constructor() : BaseFileParser() {
     }
 
     private fun extractCoverImageBitmap(
-        file: File,
+        zip: ZipFile,
+        entries: List<java.util.zip.ZipEntry>,
         opfPath: String,
         coverImagePath: String?
     ): Bitmap? {
@@ -155,31 +153,19 @@ class EpubFileParser @Inject constructor() : BaseFileParser() {
             return null
         }
 
-        val decodedPath = URLDecoder.decode(
-            coverImagePath.substringBefore('#').replace("+", "%2B"),
-            StandardCharsets.UTF_8.name()
-        )
-        val opfDirectory = opfPath.substringBeforeLast('/', "")
-        val resolvedPath = listOf(opfDirectory, decodedPath)
-            .filter { it.isNotBlank() }
-            .joinToString("/")
-            .split('/')
-            .fold(mutableListOf<String>()) { parts, part ->
-                when (part) {
-                    "", "." -> Unit
-                    ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
-                    else -> parts.add(part)
-                }
-                parts
+        val resolvedPath = BitmapDecodeUtils.resolveZipPath(opfPath, coverImagePath)
+        val entry = zip.getEntry(resolvedPath)
+            ?: entries.firstOrNull { it.name.equals(resolvedPath, ignoreCase = true) }
+            ?: run {
+                val baseName = resolvedPath.substringAfterLast('/')
+                entries.firstOrNull { it.name.substringAfterLast('/').equals(baseName, ignoreCase = true) }
             }
-            .joinToString("/")
+            ?: return null
 
-        ZipFile(file).use { zip ->
-            val entry = zip.entries().asSequence().firstOrNull {
-                it.name.equals(resolvedPath, ignoreCase = true)
-            } ?: return null
-            val imageBytes = zip.getInputStream(entry).use { it.readBytes() }
-            return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-        }
+        return BitmapDecodeUtils.decodeSampledStream(
+            openStream = { zip.getInputStream(entry) },
+            maxWidth = BitmapDecodeUtils.MAX_COVER_WIDTH,
+            maxHeight = BitmapDecodeUtils.MAX_COVER_HEIGHT
+        )
     }
 }

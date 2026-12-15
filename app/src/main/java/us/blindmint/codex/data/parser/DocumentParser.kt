@@ -7,7 +7,6 @@
 package us.blindmint.codex.data.parser
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.yield
 import org.jsoup.nodes.Document
@@ -40,16 +39,58 @@ class DocumentParser @Inject constructor(
         document: Document,
         zipFile: ZipFile? = null,
         imageEntries: List<ZipEntry>? = null,
-        includeChapter: Boolean = true
+        includeChapter: Boolean = true,
+        entryPath: String? = null
     ): List<ReaderText> {
         yield()
 
         val readerText = mutableListOf<ReaderText>()
         var chapterAdded = false
 
-        document.selectFirst("body")
-            .run { this ?: document.body() }
-            .apply {
+        val imageEntriesByPath = imageEntries?.associateBy { it.name.lowercase() }.orEmpty()
+        val imageEntriesByBaseName = imageEntries?.groupBy {
+            it.name.substringAfterLast('/').substringAfterLast(File.separator).lowercase()
+        }.orEmpty()
+
+        fun resolveImageEntry(rawSrc: String): ZipEntry? {
+            if (imageEntries.isNullOrEmpty() || rawSrc.isBlank()) return null
+            val decoded = BitmapDecodeUtils.safeUrlDecode(rawSrc.substringBefore('#').substringBefore('?')).trim()
+            if (!decoded.containsVisibleText()) return null
+
+            if (!entryPath.isNullOrBlank()) {
+                val resolved = BitmapDecodeUtils.resolveZipPath(entryPath, rawSrc).lowercase()
+                imageEntriesByPath[resolved]?.let { return it }
+            }
+            imageEntriesByPath[decoded.trimStart('/').lowercase()]?.let { return it }
+
+            val baseName = decoded.substringAfterLast('/').substringAfterLast(File.separator).lowercase()
+            return imageEntriesByBaseName[baseName]?.firstOrNull()
+        }
+
+        // Remove only HTML <head><title>, preserving FB2 <section><title> and <body><title>
+        document.select("head > title").remove()
+
+        val bodies = document.select("body").takeIf { it.isNotEmpty() }
+            ?: listOfNotNull(document.body() ?: document)
+
+        bodies.forEachIndexed { bodyIndex, bodyElement ->
+            if (bodyIndex > 0 && readerText.isNotEmpty()) {
+                readerText.add(ReaderText.Separator)
+            }
+
+            bodyElement.apply {
+                // Style FB2 section/body <title> elements before <p> appends trailing newlines
+                select("title").forEach { titleElement ->
+                    val titleParagraphs = titleElement.select("p")
+                    if (titleParagraphs.isNotEmpty()) {
+                        titleParagraphs.forEach { p ->
+                            p.prepend("**").append("**")
+                        }
+                    } else if (titleElement.wholeText().containsVisibleText()) {
+                        titleElement.prepend("**").append("**\n")
+                    }
+                }
+
                 // Remove manual line breaks from all <p>, <a>
                 select("p").forEach { element ->
                     yield()
@@ -60,9 +101,6 @@ class DocumentParser @Inject constructor(
                     yield()
                     element.html(element.html().replace(Regex("\\n+"), ""))
                 }
-
-                // Remove <head>'s title
-                select("title").remove()
 
                 // Markdown
                 select("hr").append("\n---\n")
@@ -86,38 +124,30 @@ class DocumentParser @Inject constructor(
 
                 // Image (<img>)
                 select("img").forEach { element ->
-                    val src = element.attr("src")
-                        .trim()
+                    val matchedEntry = resolveImageEntry(element.attr("src")) ?: return@forEach
+                    val entryKey = matchedEntry.name
+                    val fallbackAlt = entryKey
+                        .substringAfterLast('/')
                         .substringAfterLast(File.separator)
-                        .lowercase()
-                        .takeIf {
-                            it.containsVisibleText() && imageEntries?.any { image ->
-                                it == image.name.substringAfterLast(File.separator).lowercase()
-                            } == true
-                        } ?: return@forEach
-
+                        .substringBeforeLast(".")
                     val alt = element.attr("alt").trim().takeIf {
                         it.clearMarkdown().containsVisibleText()
-                    } ?: src.substringBeforeLast(".")
+                    } ?: fallbackAlt
 
-                    element.append("\n[[$src|$alt]]\n")
+                    element.append("\n[[$entryKey|$alt]]\n")
                 }
 
                 // Image (<image>)
                 select("image").forEach { element ->
-                    val src = element.attr("xlink:href")
-                        .trim()
+                    val rawHref = element.attr("xlink:href").ifBlank { element.attr("href") }
+                    val matchedEntry = resolveImageEntry(rawHref) ?: return@forEach
+                    val entryKey = matchedEntry.name
+                    val alt = entryKey
+                        .substringAfterLast('/')
                         .substringAfterLast(File.separator)
-                        .lowercase()
-                        .takeIf {
-                            it.containsVisibleText() && imageEntries?.any { image ->
-                                it == image.name.substringAfterLast(File.separator).lowercase()
-                            } == true
-                        } ?: return@forEach
+                        .substringBeforeLast(".")
 
-                    val alt = src.substringBeforeLast(".")
-
-                    element.append("\n[[$src|$alt]]\n")
+                    element.append("\n[[$entryKey|$alt]]\n")
                 }
             }.wholeText().lines().forEach { line ->
                 yield()
@@ -134,13 +164,18 @@ class DocumentParser @Inject constructor(
                     when {
                         IMAGE_REGEX.matches(line) -> {
                             val trimmedLine = line.removeSurrounding("[[", "]]")
-                            val src = trimmedLine.substringBefore("|")
+                            val entryKey = trimmedLine.substringBefore("|")
                             val alt = "_${trimmedLine.substringAfter("|")}_"
 
                             val image = try {
-                                val imageEntry = imageEntries?.find { image ->
-                                    src == image.name.substringAfterLast(File.separator).lowercase()
-                                } ?: return@forEach
+                                val imageEntry = imageEntriesByPath[entryKey.lowercase()]
+                                    ?: imageEntries?.find { image ->
+                                        entryKey.equals(image.name, ignoreCase = true) ||
+                                            entryKey.equals(
+                                                image.name.substringAfterLast('/').substringAfterLast(File.separator),
+                                                ignoreCase = true
+                                            )
+                                    } ?: return@forEach
 
                                 zipFile?.getImage(imageEntry)?.asImageBitmap()
                             } catch (e: Exception) {
@@ -189,11 +224,13 @@ class DocumentParser @Inject constructor(
                     }
                 }
             }
+        }
 
         yield()
 
+        val hasContent = readerText.any { it is ReaderText.Text || it is ReaderText.Image }
         if (
-            readerText.filterIsInstance<ReaderText.Text>().isEmpty() ||
+            !hasContent ||
             (includeChapter && readerText.filterIsInstance<ReaderText.Chapter>().isEmpty())
         ) {
             return emptyList()
@@ -203,25 +240,14 @@ class DocumentParser @Inject constructor(
     }
 
     /**
-     * Getting bitmap from [ZipFile] with compression
-     * that depends on the [imageEntry] size.
+     * Getting bitmap from [ZipFile] bounded to avoid OOM on hi-res inline images.
      */
     private fun ZipFile.getImage(imageEntry: ZipEntry): Bitmap? {
-        fun getBitmapFromInputStream(compressionLevel: Int = 1): Bitmap? {
-            return getInputStream(imageEntry).use { inputStream ->
-                BitmapFactory.decodeStream(
-                    inputStream,
-                    null,
-                    BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                        inSampleSize = compressionLevel
-                    }
-                )
-            }
-        }
-
-
-        val uncompressedBitmap = getBitmapFromInputStream() ?: return null
-        return uncompressedBitmap
+        return BitmapDecodeUtils.decodeSampledStream(
+            openStream = { getInputStream(imageEntry) },
+            maxWidth = BitmapDecodeUtils.MAX_INLINE_IMAGE_WIDTH,
+            maxHeight = BitmapDecodeUtils.MAX_INLINE_IMAGE_HEIGHT,
+            preferredConfig = Bitmap.Config.RGB_565
+        )
     }
 }

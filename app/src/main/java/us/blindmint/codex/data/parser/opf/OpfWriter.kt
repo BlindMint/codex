@@ -32,8 +32,7 @@ class OpfWriter @Inject constructor(
     companion object {
         private const val TAG = "OpfWriter"
         private const val OPF_FILENAME = "metadata.opf"
-
-        private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        private const val DATE_PATTERN = "yyyy-MM-dd"
     }
 
     /**
@@ -43,16 +42,22 @@ class OpfWriter @Inject constructor(
         val title = escapeXml(book.title)
         val author = escapeXml(book.authors.firstOrNull() ?: opdsEntry?.author ?: "")
         val description = escapeXml(book.description ?: "")
-        val uuid = book.uuid ?: opdsEntry?.identifiers?.find { it.startsWith("urn:uuid:") }
-            ?.removePrefix("urn:uuid:") ?: UUID.randomUUID().toString()
-        val isbn = book.isbn ?: opdsEntry?.identifiers?.find { it.startsWith("urn:isbn:") }
-            ?.removePrefix("urn:isbn:") ?: ""
+        val uuid = escapeXml(
+            book.uuid ?: opdsEntry?.identifiers?.find { it.startsWith("urn:uuid:") }
+                ?.removePrefix("urn:uuid:") ?: UUID.randomUUID().toString()
+        )
+        val isbn = escapeXml(
+            book.isbn ?: opdsEntry?.identifiers?.find { it.startsWith("urn:isbn:") }
+                ?.removePrefix("urn:isbn:") ?: ""
+        )
         val language = escapeXml(book.languages.firstOrNull() ?: opdsEntry?.language ?: "")
         val publisher = escapeXml(book.publisher ?: opdsEntry?.publisher ?: "")
         val series = escapeXml(book.series.firstOrNull() ?: opdsEntry?.series ?: "")
         val seriesIndex = opdsEntry?.seriesIndex ?: 1
         val tags = (book.tags.takeIf { it.isNotEmpty() } ?: opdsEntry?.categories ?: emptyList())
-        val publicationDate = formatDate(book.publicationDate) ?: parseOpdsDate(opdsEntry?.published) ?: ""
+        val publicationDate = escapeXml(
+            formatDate(book.publicationDate) ?: parseOpdsDate(opdsEntry?.published) ?: ""
+        )
 
         return buildString {
             appendLine("""<?xml version='1.0' encoding='utf-8'?>""")
@@ -136,25 +141,41 @@ class OpfWriter @Inject constructor(
         opdsEntry: OpdsEntry? = null
     ): DocumentFile? = withContext(Dispatchers.IO) {
         try {
-            val opfContent = generateOpfContent(book, opdsEntry)
+            val opfBytes = generateOpfContent(book, opdsEntry).toByteArray(Charsets.UTF_8)
 
-            // Check if OPF file already exists
-            var opfFile = parentDir.findFile(OPF_FILENAME)
-            if (opfFile != null) {
-                // Delete existing file to replace it
-                opfFile.delete()
+            val existingOpf = parentDir.findFile(OPF_FILENAME)
+            if (existingOpf != null) {
+                val overwritten = runCatching {
+                    context.contentResolver.openOutputStream(existingOpf.uri, "wt")?.use { outputStream ->
+                        outputStream.write(opfBytes)
+                        outputStream.flush()
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                if (overwritten) {
+                    Log.i(TAG, "Updated OPF file in place: ${existingOpf.uri}")
+                    return@withContext existingOpf
+                }
             }
 
-            // Create new OPF file
-            opfFile = parentDir.createFile("application/oebps-package+xml", OPF_FILENAME)
+            // Fallback: create new OPF file (deleting old only if in-place truncate was unsupported)
+            existingOpf?.delete()
+            val opfFile = parentDir.createFile("application/oebps-package+xml", OPF_FILENAME)
             if (opfFile == null) {
                 Log.e(TAG, "Failed to create OPF file")
                 return@withContext null
             }
 
-            // Write content
-            context.contentResolver.openOutputStream(opfFile.uri)?.use { outputStream ->
-                outputStream.write(opfContent.toByteArray(Charsets.UTF_8))
+            val written = context.contentResolver.openOutputStream(opfFile.uri)?.use { outputStream ->
+                outputStream.write(opfBytes)
+                outputStream.flush()
+                true
+            } ?: false
+
+            if (!written) {
+                Log.e(TAG, "Failed to open output stream for OPF file")
+                opfFile.delete()
+                return@withContext null
             }
 
             Log.i(TAG, "Created OPF file: ${opfFile.uri}")
@@ -172,7 +193,7 @@ class OpfWriter @Inject constructor(
     private fun formatDate(epochMillis: Long?): String? {
         if (epochMillis == null || epochMillis == 0L) return null
         return try {
-            DATE_FORMAT.format(Date(epochMillis))
+            SimpleDateFormat(DATE_PATTERN, Locale.US).format(Date(epochMillis))
         } catch (e: Exception) {
             null
         }

@@ -7,6 +7,7 @@
 package us.blindmint.codex.data.parser
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 
 /**
  * Base class for all FileParsers, providing common error handling pattern.
@@ -36,7 +37,9 @@ abstract class BaseFileParser : FileParser {
     protected inline fun <T> safeParse(block: () -> T?): T? {
         return try {
             block()
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Log.e(tag, "Error parsing: ${e.message}", e)
             null
         }

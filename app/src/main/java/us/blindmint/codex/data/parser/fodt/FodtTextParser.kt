@@ -7,6 +7,8 @@
 package us.blindmint.codex.data.parser.fodt
 
 import androidx.compose.ui.text.AnnotatedString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import us.blindmint.codex.data.parser.BaseTextParser
@@ -24,24 +26,36 @@ class FodtTextParser @Inject constructor() : BaseTextParser() {
 
     override suspend fun parse(cachedFile: CachedFile): List<ReaderText> {
         return safeParse {
-            val content = cachedFile.openInputStream()?.bufferedReader()?.use { it.readText() }
-                ?: return emptyList()
+            withContext(Dispatchers.IO) {
+                val doc = cachedFile.openInputStream()?.use { stream ->
+                    Jsoup.parse(stream, null, "", Parser.xmlParser())
+                } ?: return@withContext emptyList()
 
-            val doc = Jsoup.parse(content, "", Parser.xmlParser())
-            val textContent = mutableListOf<ReaderText>()
+                val textContent = mutableListOf<ReaderText>()
 
-            // Find the body content: office:body > office:text
-            val bodyText = doc.select("office|body office|text, office\\:body office\\:text")
-                .firstOrNull() ?: doc.select("body text").firstOrNull()
+                // Find the body content: office:body > office:text
+                val bodyText = doc.select("office|body office|text, office\\:body office\\:text")
+                    .firstOrNull() ?: doc.select("body text").firstOrNull()
 
-            if (bodyText == null) {
-                // Fallback: try to find any text:p or text:h elements
-                parseElements(doc.select("text|p, text|h, text\\:p, text\\:h"), textContent)
-            } else {
-                parseElements(bodyText.select("text|p, text|h, text\\:p, text\\:h"), textContent)
+                if (bodyText == null) {
+                    // Fallback: try to find any text:p or text:h elements
+                    parseElements(doc.select("text|p, text|h, text\\:p, text\\:h"), textContent)
+                } else {
+                    parseElements(bodyText.select("text|p, text|h, text\\:p, text\\:h"), textContent)
+                }
+
+                // Synthesize a chapter header for headingless FODT files so they open cleanly
+                if (
+                    textContent.any { it is ReaderText.Text } &&
+                    textContent.none { it is ReaderText.Chapter }
+                ) {
+                    val fallbackTitle = cachedFile.name.substringBeforeLast(".").trim()
+                        .ifBlank { cachedFile.name }
+                    textContent.add(0, ReaderText.Chapter(title = fallbackTitle, nested = false))
+                }
+
+                textContent
             }
-
-            textContent
         }
     }
 

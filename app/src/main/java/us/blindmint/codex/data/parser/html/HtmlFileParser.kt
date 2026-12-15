@@ -6,14 +6,14 @@
 
 package us.blindmint.codex.data.parser.html
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
-import us.blindmint.codex.R
 import us.blindmint.codex.data.parser.BaseFileParser
 import us.blindmint.codex.data.parser.BookFactory
 import us.blindmint.codex.domain.file.CachedFile
 import us.blindmint.codex.domain.library.book.BookWithCover
-import us.blindmint.codex.domain.ui.UIText
 import javax.inject.Inject
 
 class HtmlFileParser @Inject constructor() : BaseFileParser() {
@@ -22,21 +22,22 @@ class HtmlFileParser @Inject constructor() : BaseFileParser() {
 
     override suspend fun parse(cachedFile: CachedFile): BookWithCover? {
         return safeParse {
-            val document = cachedFile.openInputStream()?.use {
-                Jsoup.parse(it, null, "", Parser.htmlParser())
-            }
+            withContext(Dispatchers.IO) {
+                val document = cachedFile.openInputStream()?.use {
+                    Jsoup.parse(it, null, "", Parser.htmlParser())
+                } ?: return@withContext null
 
-            val title = document?.select("head > title")?.text()?.trim().run {
-                if (isNullOrBlank()) {
-                    return@run cachedFile.name.substringBeforeLast(".").trim()
+                val title = document.select("head > title").text().trim().run {
+                    ifBlank {
+                        cachedFile.name.substringBeforeLast(".").trim()
+                    }
                 }
-                return@run this
-            }
 
-            BookFactory.createWithDefaults(
-                title = title,
-                filePath = cachedFile.uri.toString()
-            )
+                BookFactory.createWithDefaults(
+                    title = title,
+                    filePath = cachedFile.uri.toString()
+                )
+            }
         }
     }
 }

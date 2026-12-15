@@ -11,15 +11,23 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import org.commonmark.node.Code
 import org.commonmark.node.Emphasis
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.HardLineBreak
 import org.commonmark.node.Heading
+import org.commonmark.node.HtmlBlock
+import org.commonmark.node.HtmlInline
+import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
 import org.commonmark.node.Node
+import org.commonmark.node.SoftLineBreak
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.Text
 import org.commonmark.parser.Parser
@@ -83,10 +91,52 @@ class MarkdownParser @Inject constructor(
                 parseChildren(node)
             }
 
+            is Code -> {
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+                    append(node.literal)
+                }
+            }
+
+            is FencedCodeBlock -> {
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+                    append(node.literal.trimEnd('\n'))
+                }
+            }
+
+            is IndentedCodeBlock -> {
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+                    append(node.literal.trimEnd('\n'))
+                }
+            }
+
+            is HtmlInline -> {
+                if (BR_TAG_REGEX.matches(node.literal.trim())) {
+                    append("\n")
+                } else {
+                    append(node.literal)
+                }
+            }
+
+            is HtmlBlock -> {
+                append(node.literal.trimEnd('\n'))
+            }
+
+            is HardLineBreak -> {
+                append("\n")
+            }
+
+            is SoftLineBreak -> {
+                append(" ")
+            }
+
             else -> {
                 parseChildren(node)
             }
         }
+    }
+
+    companion object {
+        private val BR_TAG_REGEX = Regex("(?i)^<br\\s*/?>$")
     }
 
     private fun AnnotatedString.Builder.parseChildren(node: Node) {

@@ -7,6 +7,7 @@
 package us.blindmint.codex.data.parser
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import us.blindmint.codex.domain.reader.ReaderText
 
 /**
@@ -37,6 +38,8 @@ abstract class BaseTextParser : TextParser {
     protected inline fun safeParse(block: () -> List<ReaderText>): List<ReaderText> {
         return try {
             block()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(tag, "Exception parsing: ${e.message}", e)
             emptyList()

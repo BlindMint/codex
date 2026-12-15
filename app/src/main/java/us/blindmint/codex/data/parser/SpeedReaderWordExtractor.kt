@@ -140,7 +140,7 @@ object SpeedReaderWordExtractor {
                     isLetterOrDigit -> append(char)
                     char.isWhitespace() -> Unit
                     else -> {
-                        val isPunctuation = char == '.' ||
+                        val isPunctuationOrSymbol = char == '.' ||
                             char == ',' ||
                             char == ';' ||
                             char == ':' ||
@@ -149,15 +149,31 @@ object SpeedReaderWordExtractor {
                             char == '"' ||
                             char == '\'' ||
                             char == '-' ||
+                            char == '–' ||
                             char == '—' ||
                             char == '…' ||
+                            char == '(' ||
+                            char == ')' ||
+                            // Meaning-carrying symbols (currency, percentages, fractions, math, etc.)
+                            char == '$' ||
+                            char == '€' ||
+                            char == '£' ||
+                            char == '¥' ||
+                            char == '%' ||
+                            char == '/' ||
+                            char == '+' ||
+                            char == '=' ||
+                            char == '&' ||
+                            char == '#' ||
+                            char == '@' ||
+                            char == '°' ||
                             // Smart quotes (curly quotes used in books)
                             char == '\u201C' ||
                             char == '\u201D' ||
                             char == '\u2018' ||
                             char == '\u2019'
 
-                        if (isPunctuation) append(char)
+                        if (isPunctuationOrSymbol) append(char)
                     }
                 }
             }
