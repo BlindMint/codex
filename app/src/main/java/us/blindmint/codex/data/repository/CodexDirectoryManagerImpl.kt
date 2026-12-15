@@ -49,11 +49,20 @@ class CodexDirectoryManagerImpl @Inject constructor(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
 
-            // Store the URI
-            dataStore.putData(DataStoreConstants.CODEX_ROOT_URI, uri.toString())
+            val rootFile = DocumentFile.fromTreeUri(application, uri)
+            if (rootFile == null || !rootFile.exists() || !rootFile.canWrite() || !ensureDirectoryStructureForRoot(rootFile)) {
+                runCatching {
+                    application.contentResolver.releasePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                }
+                return@withContext false
+            }
 
-            // Create directory structure
-            ensureDirectoryStructure()
+            // Persist URI only after directory structure succeeds
+            dataStore.putData(DataStoreConstants.CODEX_ROOT_URI, uri.toString())
+            true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set Codex root directory", e)
             false
@@ -75,45 +84,54 @@ class CodexDirectoryManagerImpl @Inject constructor(
     override suspend fun ensureDirectoryStructure(): Boolean = withContext(Dispatchers.IO) {
         try {
             val rootFile = getRootDocumentFile() ?: return@withContext false
-
-            // Create downloads directory if it doesn't exist
-            if (rootFile.findFile(DOWNLOADS_DIR) == null) {
-                val created = rootFile.createDirectory(DOWNLOADS_DIR)
-                if (created == null) {
-                    Log.e(TAG, "Failed to create downloads directory")
-                    return@withContext false
-                }
-                Log.i(TAG, "Created downloads directory")
-            }
-
-            // Create backups directory if it doesn't exist
-            if (rootFile.findFile(BACKUPS_DIR) == null) {
-                val created = rootFile.createDirectory(BACKUPS_DIR)
-                if (created == null) {
-                    Log.e(TAG, "Failed to create backups directory")
-                    return@withContext false
-                }
-                Log.i(TAG, "Created backups directory")
-            }
-
-            true
+            ensureDirectoryStructureForRoot(rootFile)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to ensure directory structure", e)
             false
         }
     }
 
+    private fun ensureDirectoryStructureForRoot(rootFile: DocumentFile): Boolean {
+        val existingDownloads = rootFile.findFile(DOWNLOADS_DIR)
+        if (existingDownloads == null) {
+            if (rootFile.createDirectory(DOWNLOADS_DIR) == null) {
+                Log.e(TAG, "Failed to create downloads directory")
+                return false
+            }
+            Log.i(TAG, "Created downloads directory")
+        } else if (!existingDownloads.isDirectory) {
+            Log.e(TAG, "Existing '$DOWNLOADS_DIR' entry is not a directory")
+            return false
+        }
+
+        val existingBackups = rootFile.findFile(BACKUPS_DIR)
+        if (existingBackups == null) {
+            if (rootFile.createDirectory(BACKUPS_DIR) == null) {
+                Log.e(TAG, "Failed to create backups directory")
+                return false
+            }
+            Log.i(TAG, "Created backups directory")
+        } else if (!existingBackups.isDirectory) {
+            Log.e(TAG, "Existing '$BACKUPS_DIR' entry is not a directory")
+            return false
+        }
+
+        return true
+    }
+
     override suspend fun getDownloadsDir(): DocumentFile? = withContext(Dispatchers.IO) {
         try {
             val rootFile = getRootDocumentFile() ?: return@withContext null
 
-            // Find or create downloads directory
-            var downloadsDir = rootFile.findFile(DOWNLOADS_DIR)
-            if (downloadsDir == null) {
-                downloadsDir = rootFile.createDirectory(DOWNLOADS_DIR)
+            val existing = rootFile.findFile(DOWNLOADS_DIR)
+            when {
+                existing == null -> rootFile.createDirectory(DOWNLOADS_DIR)
+                existing.isDirectory -> existing
+                else -> {
+                    Log.e(TAG, "Existing '$DOWNLOADS_DIR' entry is not a directory")
+                    null
+                }
             }
-
-            downloadsDir
         } catch (e: Exception) {
             Log.e(TAG, "Failed to get downloads directory", e)
             null
@@ -124,13 +142,15 @@ class CodexDirectoryManagerImpl @Inject constructor(
         try {
             val rootFile = getRootDocumentFile() ?: return@withContext null
 
-            // Find or create backups directory
-            var backupsDir = rootFile.findFile(BACKUPS_DIR)
-            if (backupsDir == null) {
-                backupsDir = rootFile.createDirectory(BACKUPS_DIR)
+            val existing = rootFile.findFile(BACKUPS_DIR)
+            when {
+                existing == null -> rootFile.createDirectory(BACKUPS_DIR)
+                existing.isDirectory -> existing
+                else -> {
+                    Log.e(TAG, "Existing '$BACKUPS_DIR' entry is not a directory")
+                    null
+                }
             }
-
-            backupsDir
         } catch (e: Exception) {
             Log.e(TAG, "Failed to get backups directory", e)
             null
@@ -205,7 +225,7 @@ class CodexDirectoryManagerImpl @Inject constructor(
             // Check if folder already exists
             val existing = downloadsDir.findFile(safeName)
             if (existing != null) {
-                return@withContext existing
+                return@withContext existing.takeIf { it.isDirectory }
             }
 
             // Create new folder
@@ -243,13 +263,15 @@ class CodexDirectoryManagerImpl @Inject constructor(
     }
 
     /**
-     * Sanitizes a folder name by removing invalid filesystem characters.
+     * Sanitizes a folder name by removing invalid filesystem characters and dot-only names.
      */
-    private fun sanitizeFolderName(name: String): String {
-        return name
+    internal fun sanitizeFolderName(name: String): String {
+        val cleaned = name
+            .filter { it.code >= 0x20 && it.code != 0x7F }
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(200) // Limit length
+            .trim('.', ' ')
+            .take(200)
+        return cleaned.ifBlank { "Unknown" }
     }
 }

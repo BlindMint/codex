@@ -10,7 +10,11 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
-import us.blindmint.codex.data.repository.FileSystemRepositoryImpl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import us.blindmint.codex.domain.repository.BookRepository
 import us.blindmint.codex.domain.repository.FileSystemRepository
 import us.blindmint.codex.domain.util.ContentHasher
@@ -35,32 +39,35 @@ class BulkImportBooksFromFolder @Inject constructor(
     suspend fun execute(
         folderUri: Uri,
         onProgress: (BulkImportProgress) -> Unit
-    ): Int {
+    ): Int = withContext(Dispatchers.IO) {
         Log.i(BULK_IMPORT, "Starting bulk import from folder: $folderUri")
 
         val supportedExtensions = provideExtensions()
         val existingPathsAndHashes = bookRepository.getAllFilePathsAndHashes()
-        val existingPaths = existingPathsAndHashes.map { it.first }
+        val existingPaths = existingPathsAndHashes.map { it.first.lowercase() }.toHashSet()
         var importedCount = 0
 
         val allFiles = getAllFilesFromFolder(folderUri)
         Log.i(BULK_IMPORT, "Found ${allFiles.size} total files in folder")
 
         val supportedFiles = allFiles.filter { cachedFile ->
+            currentCoroutineContext().ensureActive()
             val isSupported = supportedExtensions.any { ext ->
                 cachedFile.name.endsWith(ext, ignoreCase = true)
             }
-            val alreadyExists = existingPaths.any { existingPath ->
-                existingPath.equals(cachedFile.uri.toString(), ignoreCase = true)
-            }
-            val canAccess = cachedFile.canAccess()
+            if (!isSupported) return@filter false
 
-            isSupported && !alreadyExists && canAccess
+            val alreadyExists = existingPaths.contains(cachedFile.uri.toString().lowercase()) ||
+                existingPaths.contains(cachedFile.path.lowercase())
+            if (alreadyExists) return@filter false
+
+            cachedFile.canAccess()
         }
 
         Log.i(BULK_IMPORT, "Found ${supportedFiles.size} supported files to import")
 
         supportedFiles.forEachIndexed { index, cachedFile ->
+            currentCoroutineContext().ensureActive()
             try {
                 val nullableBook = fileSystemRepository.getBookFromFile(cachedFile)
                 when (nullableBook) {
@@ -69,6 +76,8 @@ class BulkImportBooksFromFolder @Inject constructor(
                         // Done after parse so files that fail to parse are never hashed.
                         val contentHash = try {
                             ContentHasher.computePartialHash(context, cachedFile.uri)
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Log.w(BULK_IMPORT, "Could not hash ${cachedFile.name}: ${e.message}")
                             ""
@@ -76,7 +85,9 @@ class BulkImportBooksFromFolder @Inject constructor(
 
                         if (contentHash.isNotEmpty()) {
                             val existingByHash = bookRepository.getBookByContentHash(contentHash)
-                            if (existingByHash != null) {
+                            if (existingByHash != null &&
+                                (existingByHash.fileSize <= 0L || cachedFile.size <= 0L || existingByHash.fileSize == cachedFile.size)
+                            ) {
                                 Log.i(BULK_IMPORT, "Skipping duplicate (by hash): ${cachedFile.name}")
                                 onProgress(BulkImportProgress(index + 1, supportedFiles.size, cachedFile.name))
                                 return@forEachIndexed
@@ -92,13 +103,15 @@ class BulkImportBooksFromFolder @Inject constructor(
                         insertBook.execute(bookWithHash)
                         importedCount++
                         Log.i(BULK_IMPORT, "Imported: ${cachedFile.name}")
-                        onProgress(BulkImportProgress(importedCount, supportedFiles.size, cachedFile.name))
+                        onProgress(BulkImportProgress(index + 1, supportedFiles.size, cachedFile.name))
                     }
                     is us.blindmint.codex.domain.library.book.NullableBook.Null -> {
                         Log.w(BULK_IMPORT, "Failed to parse: ${cachedFile.name} - ${nullableBook.message}")
                         onProgress(BulkImportProgress(index + 1, supportedFiles.size, cachedFile.name))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(BULK_IMPORT, "Error importing ${cachedFile.name}: ${e.message}")
                 onProgress(BulkImportProgress(index + 1, supportedFiles.size, cachedFile.name))
@@ -106,7 +119,7 @@ class BulkImportBooksFromFolder @Inject constructor(
         }
 
         Log.i(BULK_IMPORT, "Bulk import completed. Imported $importedCount books.")
-        return importedCount
+        importedCount
     }
 
     private suspend fun getAllFilesFromFolder(folderUri: Uri): List<us.blindmint.codex.domain.file.CachedFile> {

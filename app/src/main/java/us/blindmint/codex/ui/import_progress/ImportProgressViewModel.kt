@@ -9,20 +9,27 @@ package us.blindmint.codex.ui.import_progress
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import us.blindmint.codex.domain.import_progress.ImportOperation
 import us.blindmint.codex.domain.import_progress.ImportStatus
 import us.blindmint.codex.domain.use_case.book.BulkImportBooksFromFolder
 import us.blindmint.codex.domain.use_case.book.BulkImportCodexDirectoryUseCase
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,119 +45,108 @@ class ImportProgressService @Inject constructor(
     private val bulkImportBooksFromFolder: BulkImportBooksFromFolder,
     private val bulkImportCodexDirectoryUseCase: BulkImportCodexDirectoryUseCase
 ) {
-    private val coroutineScope = CoroutineScope(SupervisorJob())
+    private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val _importOperations = MutableStateFlow<List<ImportOperation>>(emptyList())
     val importOperations: StateFlow<List<ImportOperation>> = _importOperations.asStateFlow()
 
-    private val _isImporting = MutableStateFlow(false)
-    val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
+    val isImporting: StateFlow<Boolean> = _importOperations
+        .map { ops ->
+            ops.any { it.status == ImportStatus.STARTING || it.status == ImportStatus.IN_PROGRESS }
+        }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, false)
+
+    private fun updateOperation(operationId: String, transform: (ImportOperation) -> ImportOperation) {
+        _importOperations.update { ops ->
+            ops.map { op -> if (op.id == operationId) transform(op) else op }
+        }
+    }
+
+    private fun scheduleAutoClear(operationId: String, delayMs: Long) {
+        coroutineScope.launch {
+            delay(delayMs)
+            clearOperation(operationId)
+        }
+    }
 
     /**
      * Start importing books from a folder.
      * Creates a new import operation and begins the import process.
      */
     fun startImport(folderUri: Uri, folderName: String, folderPath: String, onComplete: (suspend () -> Unit)? = null) {
-        coroutineScope.launch {
-            val operationId = UUID.randomUUID().toString()
-            val operation = ImportOperation(
-                id = operationId,
-                folderName = folderName,
-                folderPath = folderPath,
-                folderUri = folderUri,
-                totalBooks = 0,
-                currentProgress = 0,
-                status = ImportStatus.STARTING,
-                currentFile = ""
-            )
+        val operationId = UUID.randomUUID().toString()
+        val operation = ImportOperation(
+            id = operationId,
+            folderName = folderName,
+            folderPath = folderPath,
+            folderUri = folderUri,
+            totalBooks = 0,
+            currentProgress = 0,
+            status = ImportStatus.STARTING,
+            currentFile = ""
+        )
 
-            // Add operation to list
-            _importOperations.value = _importOperations.value + operation
-            _isImporting.value = true
+        _importOperations.update { it + operation }
 
+        val job = coroutineScope.launch {
             try {
-                // Perform import with progress tracking
                 bulkImportBooksFromFolder.execute(
                     folderUri = folderUri,
                     onProgress = { progress ->
-                        // Update operation with progress
-                        _importOperations.value = _importOperations.value.map { op ->
-                            if (op.id == operationId) {
-                                op.copy(
-                                    status = ImportStatus.IN_PROGRESS,
-                                    totalBooks = progress.total,
-                                    currentProgress = progress.current,
-                                    currentFile = progress.currentFile
-                                )
-                            } else {
-                                op
-                            }
+                        updateOperation(operationId) { op ->
+                            op.copy(
+                                status = ImportStatus.IN_PROGRESS,
+                                totalBooks = progress.total,
+                                currentProgress = progress.current,
+                                currentFile = progress.currentFile
+                            )
                         }
                     }
                 )
 
-                // Mark as completed
-                _importOperations.value = _importOperations.value.map { op ->
-                    if (op.id == operationId) {
-                        op.copy(status = ImportStatus.COMPLETED)
-                    } else {
-                        op
-                    }
-                }
-
-                // Call completion callback after successful import
+                updateOperation(operationId) { it.copy(status = ImportStatus.COMPLETED) }
                 onComplete?.invoke()
-
-                // Auto-clear completed operation after 2 seconds
-                delay(2000)
-                clearOperation(operationId)
+                scheduleAutoClear(operationId, 2000L)
+            } catch (_: CancellationException) {
+                updateOperation(operationId) { it.copy(status = ImportStatus.CANCELLED) }
+                scheduleAutoClear(operationId, 2000L)
             } catch (e: Exception) {
-                // Mark as failed with error message
-                _importOperations.value = _importOperations.value.map { op ->
-                    if (op.id == operationId) {
-                        op.copy(
-                            status = ImportStatus.FAILED,
-                            errorMessage = e.message ?: "Unknown error"
-                        )
-                    } else {
-                        op
-                    }
+                updateOperation(operationId) { op ->
+                    op.copy(
+                        status = ImportStatus.FAILED,
+                        errorMessage = e.message ?: "Unknown error"
+                    )
                 }
-
-                // Auto-clear failed operation after 5 seconds
-                delay(5000)
-                clearOperation(operationId)
+                scheduleAutoClear(operationId, 5000L)
             } finally {
-                _isImporting.value = false
+                activeJobs.remove(operationId)
             }
         }
+        activeJobs[operationId] = job
     }
 
     /**
-     * Cancel an ongoing import operation.
+     * Cancel an ongoing import operation and stop its running coroutine job.
      */
     fun cancelImport(operationId: String) {
-        _importOperations.value = _importOperations.value.map { op ->
-            if (op.id == operationId) {
-                op.copy(status = ImportStatus.CANCELLED)
-            } else {
-                op
-            }
-        }
+        activeJobs.remove(operationId)?.cancel()
+        updateOperation(operationId) { it.copy(status = ImportStatus.CANCELLED) }
+        scheduleAutoClear(operationId, 2000L)
     }
 
     /**
      * Clear a completed/failed import operation from the list.
      */
     fun clearOperation(operationId: String) {
-        _importOperations.value = _importOperations.value.filter { it.id != operationId }
+        _importOperations.update { ops -> ops.filter { it.id != operationId } }
     }
 
     /**
      * Clear all operations.
      */
     fun clearAllOperations() {
-        _importOperations.value = emptyList()
+        _importOperations.update { emptyList() }
     }
 
     /**
@@ -165,68 +161,54 @@ class ImportProgressService @Inject constructor(
      * Mirrors local folder import behavior with proper progress tracking.
      */
     fun startCodexImport(folderPath: String, folderName: String, onComplete: (suspend () -> Unit)? = null) {
-        coroutineScope.launch {
-            val operationId = UUID.randomUUID().toString()
-            val operation = ImportOperation(
-                id = operationId,
-                folderName = "Codex Directory",
-                folderPath = folderPath,
-                folderUri = Uri.EMPTY,
-                totalBooks = 0,
-                currentProgress = 0,
-                status = ImportStatus.STARTING,
-                currentFile = ""
-            )
+        val operationId = UUID.randomUUID().toString()
+        val operation = ImportOperation(
+            id = operationId,
+            folderName = "Codex Directory",
+            folderPath = folderPath,
+            folderUri = Uri.EMPTY,
+            totalBooks = 0,
+            currentProgress = 0,
+            status = ImportStatus.STARTING,
+            currentFile = ""
+        )
 
-            _importOperations.value = _importOperations.value + operation
-            _isImporting.value = true
+        _importOperations.update { it + operation }
 
+        val job = coroutineScope.launch {
             try {
                 bulkImportCodexDirectoryUseCase.execute(
                     onProgress = { progress ->
-                        _importOperations.value = _importOperations.value.map { op ->
-                            if (op.id == operationId) {
-                                op.copy(
-                                    status = ImportStatus.IN_PROGRESS,
-                                    totalBooks = progress.total,
-                                    currentProgress = progress.current,
-                                    currentFile = progress.currentFile
-                                )
-                            } else {
-                                op
-                            }
+                        updateOperation(operationId) { op ->
+                            op.copy(
+                                status = ImportStatus.IN_PROGRESS,
+                                totalBooks = progress.total,
+                                currentProgress = progress.current,
+                                currentFile = progress.currentFile
+                            )
                         }
                     }
                 )
 
-                _importOperations.value = _importOperations.value.map { op ->
-                    if (op.id == operationId) {
-                        op.copy(status = ImportStatus.COMPLETED)
-                    } else {
-                        op
-                    }
-                }
-
+                updateOperation(operationId) { it.copy(status = ImportStatus.COMPLETED) }
                 onComplete?.invoke()
-                delay(2000)
-                clearOperation(operationId)
+                scheduleAutoClear(operationId, 2000L)
+            } catch (_: CancellationException) {
+                updateOperation(operationId) { it.copy(status = ImportStatus.CANCELLED) }
+                scheduleAutoClear(operationId, 2000L)
             } catch (e: Exception) {
-                _importOperations.value = _importOperations.value.map { op ->
-                    if (op.id == operationId) {
-                        op.copy(
-                            status = ImportStatus.FAILED,
-                            errorMessage = e.message ?: "Unknown error"
-                        )
-                    } else {
-                        op
-                    }
+                updateOperation(operationId) { op ->
+                    op.copy(
+                        status = ImportStatus.FAILED,
+                        errorMessage = e.message ?: "Unknown error"
+                    )
                 }
-                delay(5000)
-                clearOperation(operationId)
+                scheduleAutoClear(operationId, 5000L)
             } finally {
-                _isImporting.value = false
+                activeJobs.remove(operationId)
             }
         }
+        activeJobs[operationId] = job
     }
 }
 
