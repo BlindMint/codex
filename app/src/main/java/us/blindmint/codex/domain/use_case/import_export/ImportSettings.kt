@@ -17,7 +17,9 @@ import us.blindmint.codex.presentation.core.constants.DataStoreConstants
 import us.blindmint.codex.presentation.core.constants.provideFonts
 import us.blindmint.codex.presentation.core.constants.provideDefaultColorPresets
 import us.blindmint.codex.domain.reader.ColorPreset
+import us.blindmint.codex.domain.reader.CustomFont
 import androidx.compose.ui.graphics.Color
+import java.io.File
 import us.blindmint.codex.domain.util.Selected
 import us.blindmint.codex.domain.util.Selected.*
 import javax.inject.Inject
@@ -79,7 +81,17 @@ class ImportSettings @Inject constructor(
                         DataStoreConstants.ABSOLUTE_DARK.name -> repository.putDataToDataStore(DataStoreConstants.ABSOLUTE_DARK, value as Boolean)
                         DataStoreConstants.THEME_CONTRAST.name -> repository.putDataToDataStore(DataStoreConstants.THEME_CONTRAST, value as String)
                         DataStoreConstants.FONT.name -> repository.putDataToDataStore(DataStoreConstants.FONT, value as String)
-                        DataStoreConstants.CUSTOM_FONTS.name -> repository.putDataToDataStore(DataStoreConstants.CUSTOM_FONTS, (value as List<*>).map { it as String }.toSet())
+                        DataStoreConstants.CUSTOM_FONTS.name -> {
+                            val fontsDir = File(context.filesDir, "fonts")
+                            val safeFonts = (value as List<*>)
+                                .mapNotNull { it as? String }
+                                .filter { entry ->
+                                    val parsed = CustomFont.fromString(entry) ?: return@filter false
+                                    isPathWithinDirectory(parsed.filePath, fontsDir)
+                                }
+                                .toSet()
+                            repository.putDataToDataStore(DataStoreConstants.CUSTOM_FONTS, safeFonts)
+                        }
                         DataStoreConstants.FONT_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.FONT_THICKNESS, value as String)
                         DataStoreConstants.IS_ITALIC.name -> repository.putDataToDataStore(DataStoreConstants.IS_ITALIC, value as Boolean)
                         DataStoreConstants.FONT_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.FONT_SIZE, (value as Number).toInt())
@@ -331,5 +343,13 @@ class ImportSettings @Inject constructor(
             else -> true // For other keys, accept any value and let MainState handle validation
         }
     }
+}
 
+internal fun isPathWithinDirectory(filePath: String, allowedDir: File): Boolean {
+    if (filePath.isBlank()) return false
+    return runCatching {
+        val allowedCanonical = allowedDir.canonicalFile
+        val targetCanonical = File(filePath).canonicalFile
+        targetCanonical.path.startsWith(allowedCanonical.path + File.separator)
+    }.getOrDefault(false)
 }

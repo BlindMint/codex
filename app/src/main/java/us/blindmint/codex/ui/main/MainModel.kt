@@ -6,11 +6,13 @@
 
 package us.blindmint.codex.ui.main
 
+import android.app.Application
 import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +44,7 @@ import us.blindmint.codex.domain.ui.toThemeContrast
 import us.blindmint.codex.domain.repository.BookRepository
 import us.blindmint.codex.domain.repository.DataStoreRepository
 import us.blindmint.codex.domain.use_case.data_store.ChangeLanguage
+import us.blindmint.codex.domain.use_case.import_export.isPathWithinDirectory
 import us.blindmint.codex.domain.util.toHorizontalAlignment
 import us.blindmint.codex.presentation.core.constants.DataStoreConstants
 import us.blindmint.codex.presentation.core.constants.provideFonts
@@ -52,6 +55,7 @@ import javax.inject.Inject
 
 @HiltViewModel
 class MainModel @Inject constructor(
+    private val application: Application,
     private val stateHandle: SavedStateHandle,
     
     private val dataStoreRepository: DataStoreRepository,
@@ -1168,11 +1172,12 @@ class MainModel @Inject constructor(
                 it.copy(customFonts = list)
             }
         )
-        // Clean up the font file
-        try {
-            java.io.File(event.value.filePath).delete()
-        } catch (e: Exception) {
-            // Ignore cleanup errors
+        // Clean up the font file on IO only if it resides strictly inside app's managed fonts/ directory
+        val fontsDir = File(application.filesDir, "fonts")
+        if (isPathWithinDirectory(event.value.filePath, fontsDir)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { File(event.value.filePath).delete() }
+            }
         }
     }
 
@@ -1210,12 +1215,13 @@ class MainModel @Inject constructor(
                 }
             )
         }
-        // Clean up the image file (only for non-default images)
+        // Clean up the image file on IO only for non-default images strictly inside backgrounds/
         if (!event.value.isDefault) {
-            try {
-                java.io.File(event.value.filePath).delete()
-            } catch (e: Exception) {
-                // Ignore cleanup errors
+            val backgroundsDir = File(application.filesDir, "backgrounds")
+            if (isPathWithinDirectory(event.value.filePath, backgroundsDir)) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { File(event.value.filePath).delete() }
+                }
             }
         }
     }

@@ -7,119 +7,132 @@
 package us.blindmint.codex.data.security
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.util.UUID
 
 /**
  * Utility class for encrypting and decrypting OPDS credentials using EncryptedSharedPreferences.
  *
- * Uses AES-256-GCM encryption with MasterKey.
- * This provides secure credential storage at rest while maintaining compatibility with existing Room database.
- *
- * Reference:
- * - AndroidX Security Crypto: https://developer.android.com/jetpack/androidx/releases/security
- * - MasterKey: https://developer.android.com/reference/androidx/security/crypto/MasterKey
+ * Uses AES-256-GCM encryption with MasterKey and collision-free UUID storage keys.
+ * Caches the EncryptedSharedPreferences instance and supports explicit key cleanup on source removal.
  */
 object CredentialEncryptor {
 
+    private const val TAG = "CredentialEncryptor"
     private const val PREFS_NAME = "opds_credentials_prefs"
-    private const val MASTER_KEY_ALIAS = "opds_encryption_key"
+    private val lock = Any()
+
+    @Volatile
     private var masterKey: MasterKey? = null
+
+    @Volatile
+    private var cachedPrefs: SharedPreferences? = null
+
+    // Test hook allowing Robolectric/unit tests to substitute in-memory SharedPreferences
+    @Volatile
+    internal var testPrefsOverride: SharedPreferences? = null
 
     /**
      * Initialize encryption with EncryptedSharedPreferences.
-     * Must be called before any encryption/decryption operations.
-     *
-     * @param context Application context
+     * Safe to call multiple times; logs and returns false if Keystore is unavailable rather than
+     * crashing Application.onCreate().
      */
-    fun initialize(context: Context) {
-        if (masterKey == null) {
+    fun initialize(context: Context): Boolean {
+        if (testPrefsOverride != null) return true
+        return synchronized(lock) {
             try {
-                masterKey = MasterKey.Builder(context)
-                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                    .build()
-
+                val appContext = context.applicationContext ?: context
+                if (masterKey == null) {
+                    masterKey = MasterKey.Builder(appContext)
+                        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                        .build()
+                }
+                if (cachedPrefs == null) {
+                    cachedPrefs = EncryptedSharedPreferences.create(
+                        appContext,
+                        PREFS_NAME,
+                        masterKey!!,
+                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                    )
+                }
+                true
             } catch (e: Exception) {
-                throw SecurityException("Failed to initialize encryption", e)
+                Log.e(TAG, "Failed to initialize CredentialEncryptor", e)
+                false
             }
         }
     }
 
-    /**
-     * Encrypt a plaintext string using AES-256-GCM.
-     *
-     * @param context Application context
-     * @param plaintext The string to encrypt (e.g., username or password)
-     * @return Encrypted string
-     * @throws IllegalStateException if initialize() has not been called
-     */
-    fun encrypt(context: Context, plaintext: String): String {
-        val key = masterKey ?: throw IllegalStateException("CredentialEncryptor not initialized. Call initialize() first.")
-
-        val encryptedPrefs = EncryptedSharedPreferences.create(
-            context,
-            PREFS_NAME,
-            key,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-
-        val timestamp = System.currentTimeMillis()
-        encryptedPrefs.edit()
-            .putString("encrypted_$timestamp", plaintext)
-            .apply()
-
-        return "encrypted_$timestamp"
+    private fun getOrCreatePrefs(context: Context): SharedPreferences {
+        testPrefsOverride?.let { return it }
+        cachedPrefs?.let { return it }
+        if (!initialize(context)) {
+            throw SecurityException("Credential encryption is unavailable on this device")
+        }
+        return cachedPrefs
+            ?: throw SecurityException("Credential encryption is unavailable on this device")
     }
 
     /**
-     * Decrypt an encrypted string.
-     *
-     * @param context Application context
-     * @param encrypted The encrypted string
-     * @return Decrypted plaintext string
-     * @throws IllegalStateException if initialize() has not been called
+     * Encrypt a plaintext string using AES-256-GCM under a unique UUID key.
+     */
+    fun encrypt(context: Context, plaintext: String): String {
+        val prefs = getOrCreatePrefs(context)
+        val storageKey = "encrypted_${UUID.randomUUID()}"
+        prefs.edit()
+            .putString(storageKey, plaintext)
+            .apply()
+        return storageKey
+    }
+
+    /**
+     * Decrypt an encrypted credential by its storage key.
      */
     fun decrypt(context: Context, encrypted: String): String {
-        val key = masterKey ?: throw IllegalStateException("CredentialEncryptor not initialized. Call initialize() first.")
+        if (encrypted.isBlank()) return ""
+        val prefs = getOrCreatePrefs(context)
+        return prefs.getString(encrypted, null) ?: ""
+    }
 
-        val encryptedPrefs = EncryptedSharedPreferences.create(
-            context,
-            PREFS_NAME,
-            key,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-
-        return encryptedPrefs.getString(encrypted, null) ?: ""
+    /**
+     * Delete a previously stored encrypted credential key from EncryptedSharedPreferences.
+     */
+    fun deleteCredential(context: Context, encryptedKey: String?) {
+        if (encryptedKey.isNullOrBlank()) return
+        runCatching {
+            val prefs = getOrCreatePrefs(context)
+            prefs.edit().remove(encryptedKey).apply()
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to delete credential key", e)
+        }
     }
 
     /**
      * Encrypt credentials only if they are not null or blank.
-     *
-     * @param context Application context
-     * @param value The credential value to encrypt (username or password)
-     * @return Encrypted value if non-null/non-blank, null otherwise
      */
     fun encryptCredential(context: Context, value: String?): String? {
-        return value?.let { encrypt(context, it) }
+        if (value.isNullOrBlank()) return null
+        return encrypt(context, value)
     }
 
     /**
-     * Decrypt credentials only if they are not null.
-     *
-     * @param context Application context
-     * @param value The encrypted credential value
-     * @return Decrypted value if not null, null otherwise
+     * Decrypt credentials only if they are not null or blank.
      */
     fun decryptCredential(context: Context, value: String?): String? {
-        return value?.let { decrypt(context, it) }
+        if (value.isNullOrBlank()) return null
+        return runCatching {
+            decrypt(context, value).ifEmpty { null }
+        }.onFailure { e ->
+            Log.e(TAG, "Failed to decrypt credential", e)
+        }.getOrNull()
     }
 
     /**
      * Check if encryption has been initialized.
-     *
-     * @return true if initialized, false otherwise
      */
-    fun isInitialized(): Boolean = masterKey != null
+    fun isInitialized(): Boolean = cachedPrefs != null || testPrefsOverride != null
 }

@@ -233,7 +233,7 @@ class OpdsSourcesModel @Inject constructor(
     }
 
     fun addOpdsSource(name: String, url: String, username: String?, password: String?) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val context = application
             val entity = OpdsSourceEntity(
                 name = name,
@@ -244,13 +244,24 @@ class OpdsSourcesModel @Inject constructor(
             )
             val id = opdsSourceDao.insertOpdsSource(entity)
             val insertedEntity = entity.copy(id = id.toInt())
+            loadOpdsSources()
 
             testConnectionForSource(insertedEntity)
         }
     }
 
     fun updateOpdsSource(entity: OpdsSourceEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = opdsSourceDao.getOpdsSourceById(entity.id)
+            if (existing != null) {
+                if (existing.usernameEncrypted != entity.usernameEncrypted) {
+                    CredentialEncryptor.deleteCredential(application, existing.usernameEncrypted)
+                }
+                if (existing.passwordEncrypted != entity.passwordEncrypted) {
+                    CredentialEncryptor.deleteCredential(application, existing.passwordEncrypted)
+                }
+            }
+
             val updatedEntity = entity.copy(
                 status = OpdsSourceStatus.CONNECTING
             )
@@ -262,7 +273,12 @@ class OpdsSourcesModel @Inject constructor(
     }
 
     fun deleteOpdsSource(id: Int) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = opdsSourceDao.getOpdsSourceById(id)
+            if (existing != null) {
+                CredentialEncryptor.deleteCredential(application, existing.usernameEncrypted)
+                CredentialEncryptor.deleteCredential(application, existing.passwordEncrypted)
+            }
             opdsSourceDao.deleteOpdsSourceById(id)
             loadOpdsSources()
         }
@@ -322,18 +338,15 @@ class OpdsSourcesModel @Inject constructor(
     }
 
     private fun testConnectionForSource(source: OpdsSourceEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 val username = CredentialEncryptor.decryptCredential(application, source.usernameEncrypted)
                 val password = CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
                 opdsRepository.fetchFeed(source.url, username, password)
-                // Connection successful
-                val status = if (username != null) OpdsSourceStatus.CONNECTED else OpdsSourceStatus.CONNECTED
-                val updatedSource = source.copy(status = status)
+                val updatedSource = source.copy(status = OpdsSourceStatus.CONNECTED)
                 opdsSourceDao.updateOpdsSource(updatedSource)
                 loadOpdsSources()
             } catch (e: Exception) {
-                // Connection failed
                 val status = if (e.message?.contains("401") == true || e.message?.contains("auth") == true) {
                     OpdsSourceStatus.AUTH_FAILED
                 } else {

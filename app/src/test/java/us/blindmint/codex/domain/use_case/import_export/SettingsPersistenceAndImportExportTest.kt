@@ -4,7 +4,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.io.File
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -92,9 +94,10 @@ class SettingsPersistenceAndImportExportTest {
             )
         )
 
+        val managedFontPath = File(context.filesDir, "fonts/myserif.ttf").path
         val original = MainState(
             fontFamily = "custom_MySerif",
-            customFonts = listOf(CustomFont("MySerif", "/data/fonts/myserif.ttf")),
+            customFonts = listOf(CustomFont("MySerif", managedFontPath)),
             fontSize = 24,
             lineHeight = 12,
             paragraphHeight = 7,
@@ -120,7 +123,7 @@ class SettingsPersistenceAndImportExportTest {
         val restored = fakeRepo.getAllSettings()
 
         assertEquals("custom_MySerif", restored.fontFamily)
-        assertEquals(listOf(CustomFont("MySerif", "/data/fonts/myserif.ttf")), restored.customFonts)
+        assertEquals(listOf(CustomFont("MySerif", managedFontPath)), restored.customFonts)
         assertEquals(24, restored.fontSize)
         assertEquals(12, restored.lineHeight)
         assertEquals(7, restored.paragraphHeight)
@@ -136,5 +139,37 @@ class SettingsPersistenceAndImportExportTest {
         assertEquals(false, restored.speedReadingKeepScreenOn)
         assertEquals(1, presetRepo.presets.size)
         assertEquals(Color.White, presetRepo.presets[0].backgroundColor)
+    }
+
+    @Test
+    fun importSettings_rejectsCustomFontPathsOutsideManagedFontsDirectory() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val fakeRepo = FakeDataStoreRepository()
+        val presetRepo = FakeColorPresetRepository()
+        val importer = ImportSettings(fakeRepo, ReorderColorPresets(presetRepo), context)
+
+        val validPath = File(context.filesDir, "fonts/good.ttf").path
+        val traversalPath = File(context.filesDir, "fonts/../databases/book_db").path
+        val arbitraryPath = File(context.filesDir, "databases/book_db").path
+
+        assertTrue(isPathWithinDirectory(validPath, File(context.filesDir, "fonts")))
+        assertFalse(isPathWithinDirectory(traversalPath, File(context.filesDir, "fonts")))
+        assertFalse(isPathWithinDirectory(arbitraryPath, File(context.filesDir, "fonts")))
+
+        val maliciousJson = """
+            {
+              "custom_fonts": [
+                "Good|$validPath",
+                "Traversal|$traversalPath",
+                "Db|$arbitraryPath"
+              ]
+            }
+        """.trimIndent()
+
+        val result = importer.importFromJson(maliciousJson)
+        assertTrue(result.isSuccess)
+
+        val restored = fakeRepo.getAllSettings()
+        assertEquals(listOf(CustomFont("Good", validPath)), restored.customFonts)
     }
 }
