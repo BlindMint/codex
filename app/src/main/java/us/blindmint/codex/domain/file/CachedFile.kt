@@ -8,6 +8,7 @@ package us.blindmint.codex.domain.file
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import androidx.compose.runtime.Immutable
 import com.anggrayudi.storage.file.DocumentFileCompat
@@ -16,7 +17,10 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.UUID
+
+private const val HEX_CHARS = "0123456789abcdef"
 
 /**
  * Cached File.
@@ -49,24 +53,25 @@ class CachedFile(
     val lastModified: Long get() = builder?.lastModified ?: queryParams.lastModified
     val isDirectory: Boolean get() = builder?.isDirectory ?: queryParams.isDirectory
 
+    private fun resolveLocalFile(): File? {
+        return when {
+            uri.scheme == "file" -> uri.path?.let(::File)
+            uri.scheme.isNullOrBlank() && uri.path?.startsWith("/") == true -> File(uri.path!!)
+            else -> null
+        }
+    }
+
     fun canAccess(): Boolean {
         return try {
-            when {
-                uri.scheme == "file" -> {
-                    val file = File(uri.path ?: return false)
-                    file.exists() && file.canRead()
+            val localFile = resolveLocalFile()
+            if (localFile != null) {
+                localFile.exists() && localFile.canRead()
+            } else {
+                context.contentResolver.query(uri, null, null, null, null)?.let {
+                    it.close()
+                    return true
                 }
-                uri.scheme.isNullOrBlank() && uri.path?.startsWith("/") == true -> {
-                    val file = File(uri.path!!)
-                    file.exists() && file.canRead()
-                }
-                else -> {
-                    context.contentResolver.query(uri, null, null, null, null)?.let {
-                        it.close()
-                        return true
-                    }
-                    throw Exception("Could not access URI: $uri")
-                }
+                throw Exception("Could not access URI: $uri")
             }
         } catch (e: Exception) {
             false
@@ -75,19 +80,30 @@ class CachedFile(
 
     fun openInputStream(): InputStream? {
         return try {
-            when {
-                uri.scheme == "file" -> {
-                    val file = File(uri.path ?: return null)
-                    if (file.exists() && file.canRead()) file.inputStream() else null
+            val localFile = resolveLocalFile()
+            if (localFile != null) {
+                if (localFile.exists() && localFile.canRead()) localFile.inputStream() else null
+            } else {
+                context.contentResolver.openInputStream(uri)
+                    ?: throw Exception("Failed to open InputStream for URI: $uri")
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    fun openFileDescriptor(): ParcelFileDescriptor? {
+        return try {
+            val localFile = resolveLocalFile()
+            if (localFile != null) {
+                if (localFile.exists() && localFile.canRead()) {
+                    ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                } else {
+                    null
                 }
-                uri.scheme.isNullOrBlank() && uri.path?.startsWith("/") == true -> {
-                    val file = File(uri.path!!)
-                    if (file.exists() && file.canRead()) file.inputStream() else null
-                }
-                else -> {
-                    context.contentResolver.openInputStream(uri)
-                        ?: throw Exception("Failed to open InputStream for URI: $uri")
-                }
+            } else {
+                context.contentResolver.openFileDescriptor(uri, "r")
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -191,6 +207,25 @@ class CachedFile(
         return cachedFiles
     }
 
+    internal fun buildCacheFileName(): String {
+        val keyMaterial = "$uri\u0000$size\u0000$lastModified"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(keyMaterial.toByteArray(Charsets.UTF_8))
+        val hash = buildString(digest.size * 2) {
+            for (byte in digest) {
+                val value = byte.toInt() and 0xFF
+                append(HEX_CHARS[value ushr 4])
+                append(HEX_CHARS[value and 0x0F])
+            }
+        }
+        val extension = name.substringAfterLast('.', "")
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+            .take(10)
+            .takeIf { it.isNotEmpty() }
+        return if (extension != null) "cached_$hash.$extension" else "cached_$hash"
+    }
+
     /**
      * Copies the file to [context].cacheDir and provides [java.io.File].
      *
@@ -199,38 +234,26 @@ class CachedFile(
     private fun storeInCache(): File? {
         if (isDirectory) return null
 
-        val cacheDir = context.cacheDir
-        val fileName = path.replace("_", "-").replace("/", "_").take(80) + "_${path.length}"
-        val cacheFile = File(cacheDir, fileName)
+        val localFile = resolveLocalFile()
+        if (localFile != null) {
+            return if (localFile.exists() && localFile.canRead()) localFile else null
+        }
 
-        // If already cached, return immediately
-        if (cacheFile.exists() && cacheFile.length() > 0) {
+        val cacheDir = context.cacheDir
+        val fileName = buildCacheFileName()
+        val cacheFile = File(cacheDir, fileName)
+        val expectedSize = size
+
+        // If already cached and size matches (when known), return immediately
+        if (cacheFile.exists() && cacheFile.length() > 0 && (expectedSize <= 0L || cacheFile.length() == expectedSize)) {
             return cacheFile
         }
 
-        val tempFile = File(cacheDir, "$fileName.tmp")
+        val tempFile = File(cacheDir, "$fileName.${UUID.randomUUID()}.tmp")
 
         try {
-            val input = when {
-                uri.scheme == "file" -> {
-                    val sourceFile = File(uri.path ?: throw IllegalStateException("Invalid file URI path"))
-                    if (!sourceFile.exists() || !sourceFile.canRead()) {
-                        throw IllegalStateException("File not accessible: ${uri.path}")
-                    }
-                    sourceFile.inputStream()
-                }
-                uri.scheme.isNullOrBlank() && uri.path?.startsWith("/") == true -> {
-                    val sourceFile = File(uri.path!!)
-                    if (!sourceFile.exists() || !sourceFile.canRead()) {
-                        throw IllegalStateException("File not accessible: ${uri.path}")
-                    }
-                    sourceFile.inputStream()
-                }
-                else -> {
-                    context.contentResolver.openInputStream(uri)
-                        ?: throw IllegalStateException("Failed to open InputStream.")
-                }
-            }
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Failed to open InputStream.")
 
             input.use { inputStream ->
                 BufferedOutputStream(FileOutputStream(tempFile)).use { output ->
@@ -241,7 +264,7 @@ class CachedFile(
             if (!tempFile.renameTo(cacheFile)) {
                 // Another concurrent load may have already renamed; check if cache is valid
                 tempFile.delete()
-                if (cacheFile.exists() && cacheFile.length() > 0) {
+                if (cacheFile.exists() && cacheFile.length() > 0 && (expectedSize <= 0L || cacheFile.length() == expectedSize)) {
                     return cacheFile
                 }
                 throw IllegalStateException("Failed to rename .tmp file and no cached file exists.")

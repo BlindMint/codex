@@ -111,36 +111,98 @@ class ArchiveReader @Inject constructor() {
     )
 
     private class LibArchiveHandle(private val cachedFile: CachedFile) : ArchiveHandle {
+        private data class MappedArchive(
+            val pfd: ParcelFileDescriptor?,
+            val size: Long,
+            val address: Long
+        )
+
         private val size: Long
-        private val address: Long
+        private var address: Long = 0L
+        private var pfd: ParcelFileDescriptor? = null
 
         private val _entries = mutableListOf<LibArchiveEntryImpl>()
         private val _allEntryPaths = mutableListOf<String>()
 
         init {
-            val file = cachedFile.rawFile
-                ?: throw IllegalStateException("No raw file available for ${cachedFile.name}")
+            val mapped = tryMmapDirect(cachedFile) ?: mmapCachedRawFile(cachedFile)
+            pfd = mapped.pfd
+            size = mapped.size
+            address = mapped.address
 
-            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            size = pfd.statSize
-            address = Os.mmap(0, size, OsConstants.PROT_READ, OsConstants.MAP_PRIVATE, pfd.fileDescriptor, 0)
-            pfd.close()
-
-            LibArchiveInputStream(address, size).use { archiveStream ->
-                while (true) {
-                    val entryInfo = archiveStream.getNextEntry() ?: break
-                    if (entryInfo.isFile) {
-                        _allEntryPaths.add(entryInfo.name)
-                        if (ArchiveReader.isImageFile(entryInfo.name)) {
-                            _entries.add(LibArchiveEntryImpl(entryInfo.name))
+            try {
+                LibArchiveInputStream(address, size).use { archiveStream ->
+                    while (true) {
+                        val entryInfo = archiveStream.getNextEntry() ?: break
+                        if (entryInfo.isFile) {
+                            _allEntryPaths.add(entryInfo.name)
+                            if (ArchiveReader.isImageFile(entryInfo.name)) {
+                                _entries.add(LibArchiveEntryImpl(entryInfo.name))
+                            }
                         }
                     }
                 }
-            }
 
-            _entries.sortWith(Comparator { a, b ->
-                NaturalOrderComparator.compare(a.getPath(), b.getPath())
-            })
+                _entries.sortWith(Comparator { a, b ->
+                    NaturalOrderComparator.compare(a.getPath(), b.getPath())
+                })
+            } catch (e: Throwable) {
+                close()
+                throw e
+            }
+        }
+
+        private fun tryMmapDirect(cachedFile: CachedFile): MappedArchive? {
+            val directPfd = cachedFile.openFileDescriptor() ?: return null
+            return try {
+                val statSize = directPfd.statSize
+                if (statSize <= 0L) {
+                    directPfd.close()
+                    return null
+                }
+                val mappedAddress = Os.mmap(
+                    0,
+                    statSize,
+                    OsConstants.PROT_READ,
+                    OsConstants.MAP_PRIVATE,
+                    directPfd.fileDescriptor,
+                    0
+                )
+                MappedArchive(pfd = directPfd, size = statSize, address = mappedAddress)
+            } catch (e: Exception) {
+                try {
+                    directPfd.close()
+                } catch (_: Exception) {
+                }
+                null
+            }
+        }
+
+        private fun mmapCachedRawFile(cachedFile: CachedFile): MappedArchive {
+            val file = cachedFile.rawFile
+                ?: throw IllegalStateException("No raw file available for ${cachedFile.name}")
+            val rawPfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            return try {
+                val statSize = rawPfd.statSize
+                if (statSize <= 0L) {
+                    throw IllegalStateException("Empty archive file: ${cachedFile.name}")
+                }
+                val mappedAddress = Os.mmap(
+                    0,
+                    statSize,
+                    OsConstants.PROT_READ,
+                    OsConstants.MAP_PRIVATE,
+                    rawPfd.fileDescriptor,
+                    0
+                )
+                MappedArchive(pfd = rawPfd, size = statSize, address = mappedAddress)
+            } catch (e: Throwable) {
+                try {
+                    rawPfd.close()
+                } catch (_: Exception) {
+                }
+                throw e
+            }
         }
 
         override val entries: List<ComicArchiveEntry>
@@ -177,6 +239,14 @@ class ArchiveReader @Inject constructor() {
         override fun close() {
             if (address != 0L) {
                 Os.munmap(address, size)
+                address = 0L
+            }
+            pfd?.let {
+                pfd = null
+                try {
+                    it.close()
+                } catch (_: Exception) {
+                }
             }
         }
     }
