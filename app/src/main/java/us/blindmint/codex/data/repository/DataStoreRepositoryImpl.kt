@@ -8,15 +8,11 @@ package us.blindmint.codex.data.repository
 
 import android.util.Log
 import androidx.datastore.preferences.core.Preferences
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import us.blindmint.codex.data.local.data_store.DataStore
 import us.blindmint.codex.domain.repository.DataStoreRepository
 import us.blindmint.codex.ui.main.MainState
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,51 +35,18 @@ class DataStoreRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Gets all settings from DataStore and returns [MainState].
+     * Gets all settings from DataStore in a single snapshot read and returns [MainState].
      */
-    override suspend fun getAllSettings(): MainState {
-        Log.i(GET_ALL_SETTINGS, "Getting all settings.")
-        val result = CompletableDeferred<MainState>()
-
-        withContext(Dispatchers.IO) {
-            val keys = dataStore.getAllData()
-            val data = ConcurrentHashMap<String, Any>()
-
-            Log.i(GET_ALL_SETTINGS, "Got ${keys?.size} settings keys.")
-
-            val jobs = keys?.map { key ->
-                async {
-                    val nullableData = dataStore.getNullableData(key)
-
-                    if (nullableData == null) {
-                        data.remove(key.name)
-                    } else {
-                        data[key.name] = nullableData
-                    }
-                }
-            }
-            jobs?.awaitAll()
-
-            result.complete(MainState.initialize(data))
-        }
-
-        return result.await()
+    override suspend fun getAllSettings(): MainState = withContext(Dispatchers.IO) {
+        val data = dataStore.getAllPreferences()
+        Log.i(GET_ALL_SETTINGS, "Loaded ${data.size} settings keys in single snapshot.")
+        MainState.initialize(data)
     }
 
     /**
-     * Gets all raw data from DataStore.
+     * Gets all raw data from DataStore in a single snapshot read.
      */
-    override suspend fun getAllRawData(): Map<String, Any>? {
-        val keys = dataStore.getAllData()
-        val data = ConcurrentHashMap<String, Any>()
-
-        keys?.forEach { key ->
-            val nullableData = dataStore.getNullableData(key)
-            if (nullableData != null) {
-                data[key.name] = nullableData
-            }
-        }
-
-        return data
+    override suspend fun getAllRawData(): Map<String, Any> = withContext(Dispatchers.IO) {
+        dataStore.getAllPreferences()
     }
 }

@@ -537,6 +537,44 @@ data class MainState(
                         DataStoreConstants.AUTO_COLOR_PRESET_SELECTED
                     ) { autoColorPresetSelected },
 
+                    libraryLayout = provideValue(
+                        LIBRARY_LAYOUT, convert = {
+                            runCatching { LibraryLayout.valueOf(this) }.getOrDefault(LibraryLayout.GRID)
+                        }
+                    ) { libraryLayout },
+
+                    libraryAutoGridSize = provideValue(
+                        LIBRARY_AUTO_GRID_SIZE
+                    ) { libraryAutoGridSize },
+
+                    libraryGridSize = provideValue(
+                        LIBRARY_GRID_SIZE
+                    ) { libraryGridSize },
+
+                    libraryListSize = provideValue(
+                        LIBRARY_LIST_SIZE
+                    ) { libraryListSize },
+
+                    librarySortOrder = provideValue(
+                        LIBRARY_SORT_ORDER, convert = { toLibrarySortOrder() }
+                    ) { librarySortOrder },
+
+                    librarySortOrderDescending = provideValue(
+                        LIBRARY_SORT_ORDER_DESCENDING
+                    ) { librarySortOrderDescending },
+
+                    libraryShowCategoryTabs = provideValue(
+                        LIBRARY_SHOW_CATEGORY_TABS
+                    ) { libraryShowCategoryTabs },
+
+                    libraryAlwaysShowDefaultTab = provideValue(
+                        LIBRARY_ALWAYS_SHOW_DEFAULT_TAB
+                    ) { libraryAlwaysShowDefaultTab },
+
+                    libraryShowBookCount = provideValue(
+                        LIBRARY_SHOW_BOOK_COUNT
+                    ) { libraryShowBookCount },
+
                     libraryTitlePosition = provideValue(
                         LIBRARY_TITLE_POSITION, convert = { toLibraryTitlePosition() }
                     ) { libraryTitlePosition },
@@ -706,6 +744,10 @@ data class MainState(
                     speedReadingSelectedFontFamily = provideValue(
                         SPEED_READING_SELECTED_FONT_FAMILY
                     ) { speedReadingSelectedFontFamily },
+
+                    speedReadingKeepScreenOn = provideValue(
+                        SPEED_READING_KEEP_SCREEN_ON
+                    ) { speedReadingKeepScreenOn },
 
                 )
             }

@@ -49,6 +49,14 @@ class ImportSettings @Inject constructor(
             val jsonString = context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 inputStream.bufferedReader().use { it.readText() }
             } ?: return Result.failure(Exception("Cannot read file"))
+            importFromJson(jsonString)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    internal suspend fun importFromJson(jsonString: String): Result<Unit> {
+        return try {
             val jsonElement = Json.parseToJsonElement(jsonString)
             val importedSettings: Map<String, Any> = jsonElementToMap(jsonElement.jsonObject)
 
@@ -61,7 +69,7 @@ class ImportSettings @Inject constructor(
                 isValidReadingKey(key) && isValidValue(key, value)
             }
 
-            // Apply settings with proper type conversion
+            // Apply settings with proper type conversion (JSON integers decode as Long, floats as Double)
             validSettings.forEach { (key, value) ->
                 try {
                     when (key) {
@@ -74,65 +82,65 @@ class ImportSettings @Inject constructor(
                         DataStoreConstants.CUSTOM_FONTS.name -> repository.putDataToDataStore(DataStoreConstants.CUSTOM_FONTS, (value as List<*>).map { it as String }.toSet())
                         DataStoreConstants.FONT_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.FONT_THICKNESS, value as String)
                         DataStoreConstants.IS_ITALIC.name -> repository.putDataToDataStore(DataStoreConstants.IS_ITALIC, value as Boolean)
-                        DataStoreConstants.FONT_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.FONT_SIZE, (value as Double).toInt())
-                        DataStoreConstants.LINE_HEIGHT.name -> repository.putDataToDataStore(DataStoreConstants.LINE_HEIGHT, (value as Double).toInt())
-                        DataStoreConstants.PARAGRAPH_HEIGHT.name -> repository.putDataToDataStore(DataStoreConstants.PARAGRAPH_HEIGHT, (value as Double).toInt())
-                        DataStoreConstants.PARAGRAPH_INDENTATION.name -> repository.putDataToDataStore(DataStoreConstants.PARAGRAPH_INDENTATION, (value as Double).toInt())
-                        DataStoreConstants.SIDE_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.SIDE_PADDING, (value as Double).toInt())
-                        DataStoreConstants.VERTICAL_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.VERTICAL_PADDING, (value as Double).toInt())
+                        DataStoreConstants.FONT_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.FONT_SIZE, (value as Number).toInt())
+                        DataStoreConstants.LINE_HEIGHT.name -> repository.putDataToDataStore(DataStoreConstants.LINE_HEIGHT, (value as Number).toInt())
+                        DataStoreConstants.PARAGRAPH_HEIGHT.name -> repository.putDataToDataStore(DataStoreConstants.PARAGRAPH_HEIGHT, (value as Number).toInt())
+                        DataStoreConstants.PARAGRAPH_INDENTATION.name -> repository.putDataToDataStore(DataStoreConstants.PARAGRAPH_INDENTATION, (value as Number).toInt())
+                        DataStoreConstants.SIDE_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.SIDE_PADDING, (value as Number).toInt())
+                        DataStoreConstants.VERTICAL_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.VERTICAL_PADDING, (value as Number).toInt())
                         DataStoreConstants.DOUBLE_CLICK_TRANSLATION.name -> repository.putDataToDataStore(DataStoreConstants.DOUBLE_CLICK_TRANSLATION, value as Boolean)
                         DataStoreConstants.FAST_COLOR_PRESET_CHANGE.name -> repository.putDataToDataStore(DataStoreConstants.FAST_COLOR_PRESET_CHANGE, value as Boolean)
                         DataStoreConstants.TEXT_ALIGNMENT.name -> repository.putDataToDataStore(DataStoreConstants.TEXT_ALIGNMENT, value as String)
-                        DataStoreConstants.LETTER_SPACING.name -> repository.putDataToDataStore(DataStoreConstants.LETTER_SPACING, (value as Double).toInt())
+                        DataStoreConstants.LETTER_SPACING.name -> repository.putDataToDataStore(DataStoreConstants.LETTER_SPACING, (value as Number).toInt())
                         DataStoreConstants.CUTOUT_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.CUTOUT_PADDING, value as Boolean)
                         DataStoreConstants.FULLSCREEN.name -> repository.putDataToDataStore(DataStoreConstants.FULLSCREEN, value as Boolean)
                         DataStoreConstants.KEEP_SCREEN_ON.name -> repository.putDataToDataStore(DataStoreConstants.KEEP_SCREEN_ON, value as Boolean)
                         DataStoreConstants.HIDE_BARS_ON_FAST_SCROLL.name -> repository.putDataToDataStore(DataStoreConstants.HIDE_BARS_ON_FAST_SCROLL, value as Boolean)
                         DataStoreConstants.PERCEPTION_EXPANDER.name -> repository.putDataToDataStore(DataStoreConstants.PERCEPTION_EXPANDER, value as Boolean)
-                        DataStoreConstants.PERCEPTION_EXPANDER_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.PERCEPTION_EXPANDER_PADDING, (value as Double).toInt())
-                        DataStoreConstants.PERCEPTION_EXPANDER_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.PERCEPTION_EXPANDER_THICKNESS, (value as Double).toInt())
+                        DataStoreConstants.PERCEPTION_EXPANDER_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.PERCEPTION_EXPANDER_PADDING, (value as Number).toInt())
+                        DataStoreConstants.PERCEPTION_EXPANDER_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.PERCEPTION_EXPANDER_THICKNESS, (value as Number).toInt())
                         DataStoreConstants.SCREEN_ORIENTATION.name -> repository.putDataToDataStore(DataStoreConstants.SCREEN_ORIENTATION, value as String)
                         DataStoreConstants.CUSTOM_SCREEN_BRIGHTNESS.name -> repository.putDataToDataStore(DataStoreConstants.CUSTOM_SCREEN_BRIGHTNESS, value as Boolean)
-                        DataStoreConstants.SCREEN_BRIGHTNESS.name -> repository.putDataToDataStore(DataStoreConstants.SCREEN_BRIGHTNESS, (value as Double))
+                        DataStoreConstants.SCREEN_BRIGHTNESS.name -> repository.putDataToDataStore(DataStoreConstants.SCREEN_BRIGHTNESS, (value as Number).toDouble())
                         DataStoreConstants.HORIZONTAL_GESTURE.name -> repository.putDataToDataStore(DataStoreConstants.HORIZONTAL_GESTURE, value as String)
-                        DataStoreConstants.HORIZONTAL_GESTURE_SCROLL.name -> repository.putDataToDataStore(DataStoreConstants.HORIZONTAL_GESTURE_SCROLL, (value as Double))
-                        DataStoreConstants.HORIZONTAL_GESTURE_SENSITIVITY.name -> repository.putDataToDataStore(DataStoreConstants.HORIZONTAL_GESTURE_SENSITIVITY, (value as Double))
+                        DataStoreConstants.HORIZONTAL_GESTURE_SCROLL.name -> repository.putDataToDataStore(DataStoreConstants.HORIZONTAL_GESTURE_SCROLL, (value as Number).toDouble())
+                        DataStoreConstants.HORIZONTAL_GESTURE_SENSITIVITY.name -> repository.putDataToDataStore(DataStoreConstants.HORIZONTAL_GESTURE_SENSITIVITY, (value as Number).toDouble())
                         DataStoreConstants.HORIZONTAL_GESTURE_ALPHA_ANIM.name -> repository.putDataToDataStore(DataStoreConstants.HORIZONTAL_GESTURE_ALPHA_ANIM, value as Boolean)
                         DataStoreConstants.HORIZONTAL_GESTURE_PULL_ANIM.name -> repository.putDataToDataStore(DataStoreConstants.HORIZONTAL_GESTURE_PULL_ANIM, value as Boolean)
-                        DataStoreConstants.BOTTOM_BAR_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.BOTTOM_BAR_PADDING, (value as Double).toInt())
+                        DataStoreConstants.BOTTOM_BAR_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.BOTTOM_BAR_PADDING, (value as Number).toInt())
                         DataStoreConstants.HIGHLIGHTED_READING.name -> repository.putDataToDataStore(DataStoreConstants.HIGHLIGHTED_READING, value as Boolean)
-                        DataStoreConstants.HIGHLIGHTED_READING_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.HIGHLIGHTED_READING_THICKNESS, (value as Double).toInt())
+                        DataStoreConstants.HIGHLIGHTED_READING_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.HIGHLIGHTED_READING_THICKNESS, (value as Number).toInt())
                         DataStoreConstants.CHAPTER_TITLE_ALIGNMENT.name -> repository.putDataToDataStore(DataStoreConstants.CHAPTER_TITLE_ALIGNMENT, value as String)
                         DataStoreConstants.IMAGES.name -> repository.putDataToDataStore(DataStoreConstants.IMAGES, value as Boolean)
-                        DataStoreConstants.IMAGES_CORNERS_ROUNDNESS.name -> repository.putDataToDataStore(DataStoreConstants.IMAGES_CORNERS_ROUNDNESS, (value as Double).toInt())
+                        DataStoreConstants.IMAGES_CORNERS_ROUNDNESS.name -> repository.putDataToDataStore(DataStoreConstants.IMAGES_CORNERS_ROUNDNESS, (value as Number).toInt())
                         DataStoreConstants.IMAGES_ALIGNMENT.name -> repository.putDataToDataStore(DataStoreConstants.IMAGES_ALIGNMENT, value as String)
-                        DataStoreConstants.IMAGES_WIDTH.name -> repository.putDataToDataStore(DataStoreConstants.IMAGES_WIDTH, (value as Double))
+                        DataStoreConstants.IMAGES_WIDTH.name -> repository.putDataToDataStore(DataStoreConstants.IMAGES_WIDTH, (value as Number).toDouble())
                         DataStoreConstants.IMAGES_COLOR_EFFECTS.name -> repository.putDataToDataStore(DataStoreConstants.IMAGES_COLOR_EFFECTS, value as String)
                         DataStoreConstants.PROGRESS_BAR.name -> repository.putDataToDataStore(DataStoreConstants.PROGRESS_BAR, value as Boolean)
-                        DataStoreConstants.PROGRESS_BAR_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.PROGRESS_BAR_PADDING, (value as Double).toInt())
+                        DataStoreConstants.PROGRESS_BAR_PADDING.name -> repository.putDataToDataStore(DataStoreConstants.PROGRESS_BAR_PADDING, (value as Number).toInt())
                         DataStoreConstants.PROGRESS_BAR_ALIGNMENT.name -> repository.putDataToDataStore(DataStoreConstants.PROGRESS_BAR_ALIGNMENT, value as String)
-                        DataStoreConstants.PROGRESS_BAR_FONT_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.PROGRESS_BAR_FONT_SIZE, (value as Double).toInt())
+                        DataStoreConstants.PROGRESS_BAR_FONT_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.PROGRESS_BAR_FONT_SIZE, (value as Number).toInt())
                         DataStoreConstants.PROGRESS_COUNT.name -> repository.putDataToDataStore(DataStoreConstants.PROGRESS_COUNT, value as String)
-                        DataStoreConstants.SPEED_READING_WPM.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_WPM, (value as Double).toInt())
+                        DataStoreConstants.SPEED_READING_WPM.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_WPM, (value as Number).toInt())
                         DataStoreConstants.SPEED_READING_MANUAL_SENTENCE_PAUSE_ENABLED.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_MANUAL_SENTENCE_PAUSE_ENABLED, value as Boolean)
-                        DataStoreConstants.SPEED_READING_SENTENCE_PAUSE_DURATION.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_SENTENCE_PAUSE_DURATION, (value as Double).toInt())
+                        DataStoreConstants.SPEED_READING_SENTENCE_PAUSE_DURATION.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_SENTENCE_PAUSE_DURATION, (value as Number).toInt())
                         DataStoreConstants.SPEED_READING_OSD_ENABLED.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_OSD_ENABLED, value as Boolean)
-                        DataStoreConstants.SPEED_READING_WORD_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_WORD_SIZE, (value as Double).toInt())
+                        DataStoreConstants.SPEED_READING_WORD_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_WORD_SIZE, (value as Number).toInt())
                         DataStoreConstants.SPEED_READING_ACCENT_CHARACTER_ENABLED.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_ACCENT_CHARACTER_ENABLED, value as Boolean)
                         DataStoreConstants.SPEED_READING_ACCENT_COLOR.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_ACCENT_COLOR, value as String)
-                        DataStoreConstants.SPEED_READING_ACCENT_OPACITY.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_ACCENT_OPACITY, value as Double)
+                        DataStoreConstants.SPEED_READING_ACCENT_OPACITY.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_ACCENT_OPACITY, (value as Number).toDouble())
                         DataStoreConstants.SPEED_READING_SHOW_VERTICAL_INDICATORS.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_SHOW_VERTICAL_INDICATORS, value as Boolean)
-                        DataStoreConstants.SPEED_READING_VERTICAL_INDICATORS_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_VERTICAL_INDICATORS_SIZE, (value as Double).toInt())
+                        DataStoreConstants.SPEED_READING_VERTICAL_INDICATORS_SIZE.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_VERTICAL_INDICATORS_SIZE, (value as Number).toInt())
                         DataStoreConstants.SPEED_READING_VERTICAL_INDICATOR_TYPE.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_VERTICAL_INDICATOR_TYPE, value as String)
                         DataStoreConstants.SPEED_READING_SHOW_HORIZONTAL_BARS.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_SHOW_HORIZONTAL_BARS, value as Boolean)
-                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_THICKNESS, (value as Double).toInt())
-                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_LENGTH.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_LENGTH, value as Double)
-                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_DISTANCE.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_DISTANCE, (value as Double).toInt())
+                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_THICKNESS.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_THICKNESS, (value as Number).toInt())
+                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_LENGTH.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_LENGTH, (value as Number).toDouble())
+                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_DISTANCE.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_DISTANCE, (value as Number).toInt())
                         DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_COLOR.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_COLOR, value as String)
-                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_OPACITY.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_OPACITY, value as Double)
-                        DataStoreConstants.SPEED_READING_FOCAL_POINT_POSITION.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_FOCAL_POINT_POSITION, value as Double)
-                        DataStoreConstants.SPEED_READING_OSD_HEIGHT.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_OSD_HEIGHT, value as Double)
-                        DataStoreConstants.SPEED_READING_OSD_SEPARATION.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_OSD_SEPARATION, value as Double)
+                        DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_OPACITY.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_OPACITY, (value as Number).toDouble())
+                        DataStoreConstants.SPEED_READING_FOCAL_POINT_POSITION.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_FOCAL_POINT_POSITION, (value as Number).toDouble())
+                        DataStoreConstants.SPEED_READING_OSD_HEIGHT.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_OSD_HEIGHT, (value as Number).toDouble())
+                        DataStoreConstants.SPEED_READING_OSD_SEPARATION.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_OSD_SEPARATION, (value as Number).toDouble())
                         DataStoreConstants.SPEED_READING_AUTO_HIDE_OSD.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_AUTO_HIDE_OSD, value as Boolean)
                         DataStoreConstants.SPEED_READING_CENTER_WORD.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_CENTER_WORD, value as Boolean)
                         DataStoreConstants.SPEED_READING_FOCUS_INDICATORS.name -> repository.putDataToDataStore(DataStoreConstants.SPEED_READING_FOCUS_INDICATORS, value as String)
@@ -167,30 +175,26 @@ class ImportSettings @Inject constructor(
                                 // Parse background color components
                                 val backgroundColor = when (val bgValue = presetData["backgroundColor"]) {
                                     is Map<*, *> -> {
-                                        val red = (bgValue["red"] as? Double)?.toFloat() ?: 0f
-                                        val green = (bgValue["green"] as? Double)?.toFloat() ?: 0f
-                                        val blue = (bgValue["blue"] as? Double)?.toFloat() ?: 0f
-                                        val alpha = (bgValue["alpha"] as? Double)?.toFloat() ?: 1f
+                                        val red = (bgValue["red"] as? Number)?.toFloat() ?: 0f
+                                        val green = (bgValue["green"] as? Number)?.toFloat() ?: 0f
+                                        val blue = (bgValue["blue"] as? Number)?.toFloat() ?: 0f
+                                        val alpha = (bgValue["alpha"] as? Number)?.toFloat() ?: 1f
                                         Color(red, green, blue, alpha)
                                     }
-                                    is Double -> Color(bgValue.toLong()) // Fallback for old format
-                                    is Long -> Color(bgValue)
-                                    is Int -> Color(bgValue.toLong())
+                                    is Number -> Color(bgValue.toLong()) // Fallback for old format
                                     else -> return@mapNotNull null
                                 }
 
                                 // Parse font color components
                                 val fontColor = when (val fontValue = presetData["fontColor"]) {
                                     is Map<*, *> -> {
-                                        val red = (fontValue["red"] as? Double)?.toFloat() ?: 0f
-                                        val green = (fontValue["green"] as? Double)?.toFloat() ?: 0f
-                                        val blue = (fontValue["blue"] as? Double)?.toFloat() ?: 0f
-                                        val alpha = (fontValue["alpha"] as? Double)?.toFloat() ?: 1f
+                                        val red = (fontValue["red"] as? Number)?.toFloat() ?: 0f
+                                        val green = (fontValue["green"] as? Number)?.toFloat() ?: 0f
+                                        val blue = (fontValue["blue"] as? Number)?.toFloat() ?: 0f
+                                        val alpha = (fontValue["alpha"] as? Number)?.toFloat() ?: 1f
                                         Color(red, green, blue, alpha)
                                     }
-                                    is Double -> Color(fontValue.toLong()) // Fallback for old format
-                                    is Long -> Color(fontValue)
-                                    is Int -> Color(fontValue.toLong())
+                                    is Number -> Color(fontValue.toLong()) // Fallback for old format
                                     else -> return@mapNotNull null
                                 }
 
@@ -318,7 +322,11 @@ class ImportSettings @Inject constructor(
         return when (key) {
             DataStoreConstants.FONT.name -> {
                 val fontName = value as? String
-                fontName != null && (provideFonts().any { it.id == fontName } || fontName == "Default")
+                fontName != null && (
+                    provideFonts().any { it.id == fontName } ||
+                        fontName == "Default" ||
+                        fontName.startsWith("custom_")
+                    )
             }
             else -> true // For other keys, accept any value and let MainState handle validation
         }

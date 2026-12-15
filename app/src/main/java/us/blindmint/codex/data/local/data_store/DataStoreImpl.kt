@@ -39,9 +39,29 @@ class DataStoreImpl @Inject constructor(context: Application) : DataStore {
      */
     override suspend fun getAllData(): Set<Preferences.Key<*>>? {
         return dataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences())
+                else throw exception
+            }
             .map {
                 it.asMap().keys
             }.firstOrNull()
+    }
+
+    /**
+     * Gets all preference key/value pairs in a single atomic DataStore snapshot read.
+     */
+    override suspend fun getAllPreferences(): Map<String, Any> {
+        return dataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences())
+                else throw exception
+            }
+            .map { preferences ->
+                preferences.asMap().entries.associate { (key, value) -> key.name to value }
+            }
+            .firstOrNull()
+            .orEmpty()
     }
 
     /**
