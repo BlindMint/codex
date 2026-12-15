@@ -31,11 +31,8 @@ class PdfBitmapCache(
 
     @Synchronized
     fun clear() {
-        cache.values.forEach { bitmap ->
-            if (!bitmap.isRecycled) {
-                bitmap.recycle()
-            }
-        }
+        // Do not call bitmap.recycle() synchronously — Compose/RenderThread may still draw
+        // an exiting transition frame. Clearing references lets GC reclaim native pixels safely.
         cache.clear()
     }
 }

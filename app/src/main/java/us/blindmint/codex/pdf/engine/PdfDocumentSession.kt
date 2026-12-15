@@ -14,6 +14,10 @@ import com.artifex.mupdf.fitz.Page
 import com.artifex.mupdf.fitz.Rect
 import com.artifex.mupdf.fitz.StructuredText
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import us.blindmint.codex.pdf.model.PdfPageGeometry
@@ -21,6 +25,7 @@ import us.blindmint.codex.pdf.model.PdfTextSelection
 import us.blindmint.codex.pdf.model.PdfCropBounds
 import us.blindmint.codex.pdf.model.PdfTileRequest
 import us.blindmint.codex.pdf.model.PdfViewport
+import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -32,11 +37,17 @@ class PdfDocumentSession private constructor(
 ) {
     private val mutex = Mutex()
 
+    @Volatile
+    private var isClosed = false
+    private var isDestroyed = false
+
     suspend fun countPages(): Int = mutex.withLock {
+        if (isClosed) return@withLock 0
         document.countPages()
     }
 
     suspend fun loadPageGeometry(pageIndex: Int): PdfPageGeometry = mutex.withLock {
+        if (isClosed) return@withLock PdfPageGeometry(pageIndex, 1f, 1f)
         val page = document.loadPage(pageIndex)
         try {
             val bounds = page.bounds
@@ -56,6 +67,7 @@ class PdfDocumentSession private constructor(
         zoomScale: Float,
         invertColors: Boolean
     ): Bitmap? = mutex.withLock {
+        if (isClosed) return@withLock null
         val page = document.loadPage(pageIndex)
         try {
             val matrix = page.createRenderMatrix(viewport, zoomScale)
@@ -70,6 +82,7 @@ class PdfDocumentSession private constructor(
     }
 
     suspend fun renderTile(request: PdfTileRequest): Bitmap? = mutex.withLock {
+        if (isClosed) return@withLock null
         val page = document.loadPage(request.pageIndex)
         try {
             val matrix = page.createRenderMatrix(request.viewport, request.zoomScale)
@@ -85,6 +98,7 @@ class PdfDocumentSession private constructor(
     }
 
     suspend fun estimateCropBounds(pageIndex: Int): PdfCropBounds = mutex.withLock {
+        if (isClosed) return@withLock PdfCropBounds(0f, 0f, 1f, 1f)
         val page = document.loadPage(pageIndex)
         try {
             val bounds = page.bounds
@@ -115,6 +129,7 @@ class PdfDocumentSession private constructor(
         viewport: PdfViewport,
         zoomScale: Float
     ): PdfTextSelection? = mutex.withLock {
+        if (isClosed) return@withLock null
         val page = document.loadPage(pageIndex)
         try {
             val matrix = page.createRenderMatrix(viewport, zoomScale)
@@ -131,11 +146,56 @@ class PdfDocumentSession private constructor(
         }
     }
 
+    /**
+     * Looks up the word at normalized page coordinates ([normalizedX], [normalizedY]) in [0f..1f],
+     * independent of bitmap render scaling or memory clamps.
+     */
+    suspend fun findWordAtNormalizedPoint(
+        pageIndex: Int,
+        normalizedX: Float,
+        normalizedY: Float
+    ): PdfTextSelection? = mutex.withLock {
+        if (isClosed) return@withLock null
+        val page = document.loadPage(pageIndex)
+        try {
+            val bounds = page.bounds
+            val pageX = bounds.x0 + normalizedX.coerceIn(0f, 1f) * (bounds.x1 - bounds.x0)
+            val pageY = bounds.y0 + normalizedY.coerceIn(0f, 1f) * (bounds.y1 - bounds.y0)
+            val structuredText = page.toStructuredText()
+            try {
+                structuredText.findWordAtPoint(pageX, pageY)?.let { selection ->
+                    // Shift bounds relative to page origin (bounds.x0, bounds.y0)
+                    selection.copy(
+                        left = selection.left - bounds.x0,
+                        top = selection.top - bounds.y0,
+                        right = selection.right - bounds.x0,
+                        bottom = selection.bottom - bounds.y0
+                    )
+                }
+            } finally {
+                structuredText.destroy()
+            }
+        } finally {
+            page.destroy()
+        }
+    }
+
     fun close() {
-        document.destroy()
+        if (isClosed) return
+        isClosed = true
+        closeScope.launch {
+            mutex.withLock {
+                if (!isDestroyed) {
+                    isDestroyed = true
+                    document.destroy()
+                }
+            }
+        }
     }
 
     companion object {
+        private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         fun open(path: String): PdfDocumentSession {
             return PdfDocumentSession(Document.openDocument(path))
         }

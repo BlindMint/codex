@@ -8,6 +8,8 @@ package us.blindmint.codex.pdf.model
 
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 
 @Immutable
 data class PdfRenderRequest(
@@ -27,5 +29,6 @@ data class PdfRenderResult(
 @Immutable
 data class PdfTileBitmap(
     val request: PdfTileRequest,
-    val bitmap: Bitmap
+    val bitmap: Bitmap,
+    val imageBitmap: ImageBitmap = bitmap.asImageBitmap()
 )

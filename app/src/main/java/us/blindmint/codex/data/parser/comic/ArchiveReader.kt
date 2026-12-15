@@ -16,7 +16,10 @@ import us.blindmint.codex.data.parser.NaturalOrderComparator
 import us.blindmint.codex.domain.file.CachedFile
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import javax.inject.Inject
 
 class ArchiveReader @Inject constructor() {
@@ -63,7 +66,7 @@ class ArchiveReader @Inject constructor() {
                 Archive.readSupportFilterAll(archive)
                 Archive.readSupportFormatAll(archive)
                 Archive.readOpenMemoryUnsafe(archive, buffer, size)
-            } catch (e: ArchiveException) {
+            } catch (e: Throwable) {
                 close()
                 throw e
             }
@@ -72,20 +75,18 @@ class ArchiveReader @Inject constructor() {
         private val oneByteBuffer = ByteBuffer.allocateDirect(1)
 
         override fun read(): Int {
-            read(oneByteBuffer)
+            oneByteBuffer.clear()
+            Archive.readData(archive, oneByteBuffer)
+            oneByteBuffer.flip()
             return if (oneByteBuffer.hasRemaining()) oneByteBuffer.get().toUByte().toInt() else -1
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
-            val buffer = ByteBuffer.wrap(b, off, len)
-            read(buffer)
-            return if (buffer.hasRemaining()) buffer.remaining() else -1
-        }
-
-        private fun read(buffer: ByteBuffer) {
-            buffer.clear()
+            if (len == 0) return 0
+            val buffer = ByteBuffer.wrap(b, off, len).slice()
             Archive.readData(archive, buffer)
             buffer.flip()
+            return if (buffer.hasRemaining()) buffer.remaining() else -1
         }
 
         override fun close() {
@@ -117,6 +118,7 @@ class ArchiveReader @Inject constructor() {
             val address: Long
         )
 
+        private val rwLock = ReentrantReadWriteLock()
         private val size: Long
         private var address: Long = 0L
         private var pfd: ParcelFileDescriptor? = null
@@ -215,37 +217,33 @@ class ArchiveReader @Inject constructor() {
             return getInputStream(entry.getPath())
         }
 
-        override fun getInputStream(path: String): InputStream? {
-            val archive = LibArchiveInputStream(address, size)
-            return try {
+        override fun getInputStream(path: String): InputStream? = rwLock.read {
+            if (address == 0L) return null
+            LibArchiveInputStream(address, size).use { archive ->
                 while (true) {
                     val entryInfo = archive.getNextEntry() ?: break
                     if (entryInfo.name == path) {
-                        val byteArray = archive.readBytes()
-                        archive.close()
-                        return byteArray.inputStream()
+                        return archive.readBytes().inputStream()
                     }
                 }
-                archive.close()
                 null
-            } catch (e: Exception) {
-                archive.close()
-                throw e
             }
         }
 
         override fun getEntryCount(): Int = _entries.size
 
         override fun close() {
-            if (address != 0L) {
-                Os.munmap(address, size)
-                address = 0L
-            }
-            pfd?.let {
-                pfd = null
-                try {
-                    it.close()
-                } catch (_: Exception) {
+            rwLock.write {
+                if (address != 0L) {
+                    Os.munmap(address, size)
+                    address = 0L
+                }
+                pfd?.let {
+                    pfd = null
+                    try {
+                        it.close()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
