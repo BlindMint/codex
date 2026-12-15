@@ -397,14 +397,35 @@ class BookRepositoryImpl @Inject constructor(
         database.updateSpeedReaderTotalWords(bookId, totalWords)
     }
 
-    override suspend fun deleteBooks(books: List<Book>) {
+    private fun managedImportFile(storedPath: String): File? {
+        val importsDir = File(application.filesDir, "imports")
+        val uri = storedPath.toUri()
+        val candidate = when (uri.scheme) {
+            "file" -> uri.path?.let(::File)
+            null, "" -> File(storedPath)
+            else -> null
+        } ?: return null
+
+        return candidate.takeIf {
+            runCatching {
+                it.canonicalPath.startsWith(importsDir.canonicalPath + File.separator)
+            }.getOrDefault(false)
+        }
+    }
+
+    override suspend fun deleteBooks(books: List<Book>): Unit = withContext(Dispatchers.IO) {
         Log.i(DELETE_BOOKS, "Deleting ${books.size} books")
 
         books.forEach { book ->
             val bookEntity = database.findBookById(book.id) ?: return@forEach
 
             database.deleteBookmarksByBookId(book.id)
+            database.deleteBookHistory(book.id)
             database.deleteBookProgressHistory(book.filePath)
+            database.deleteBooks(listOf(bookEntity))
+
+            textCache.remove(book.id)
+            speedReaderWordCache.remove(book.id)
 
             bookEntity.image?.let { imagePath ->
                 val coverFile = managedCoverFile(imagePath)
@@ -414,7 +435,13 @@ class BookRepositoryImpl @Inject constructor(
                 }
             }
 
-            database.deleteBooks(listOf(bookEntity))
+            managedImportFile(bookEntity.filePath)?.let { importFile ->
+                if (importFile.exists()) {
+                    importFile.delete()
+                    Log.i(DELETE_BOOKS, "Deleted managed import file: ${bookEntity.filePath}")
+                }
+            }
+
             Log.i(DELETE_BOOKS, "Deleted book: ${book.title}")
         }
 

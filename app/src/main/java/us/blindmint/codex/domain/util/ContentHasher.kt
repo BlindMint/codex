@@ -13,12 +13,58 @@ import kotlinx.coroutines.withContext
 import net.jpountz.xxhash.XXHashFactory
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 
 object ContentHasher {
     private val hashFactory = XXHashFactory.fastestInstance()
     private const val SEED: Long = 0x9747B28CL
     private const val BUFFER_SIZE = 8192
     private const val PARTIAL_HASH_LIMIT = 65536 // 64 KB
+    private const val HEADER_SNIFF_LIMIT = 1024
+
+    data class CopyHashResult(
+        val partialHash: String,
+        val totalBytes: Long,
+        val headerBytes: ByteArray
+    )
+
+    /**
+     * Streams [input] to [output] in a single pass while computing the same 64 KB partial hash
+     * as [computePartialHash] and capturing up to the first 1 KB for format sniffing.
+     */
+    fun copyAndComputePartialHash(input: InputStream, output: OutputStream): CopyHashResult {
+        val hasher = hashFactory.newStreamingHash64(SEED)
+        val buffer = ByteArray(BUFFER_SIZE)
+        val headerBuffer = ByteArray(HEADER_SNIFF_LIMIT)
+        var headerCount = 0
+        var hashRemaining = PARTIAL_HASH_LIMIT
+        var totalBytes = 0L
+        var bytesRead: Int
+
+        while (input.read(buffer).also { bytesRead = it } != -1) {
+            output.write(buffer, 0, bytesRead)
+            totalBytes += bytesRead
+
+            if (hashRemaining > 0) {
+                val toHash = minOf(bytesRead, hashRemaining)
+                hasher.update(buffer, 0, toHash)
+                hashRemaining -= toHash
+            }
+
+            if (headerCount < HEADER_SNIFF_LIMIT) {
+                val toCopy = minOf(bytesRead, HEADER_SNIFF_LIMIT - headerCount)
+                System.arraycopy(buffer, 0, headerBuffer, headerCount, toCopy)
+                headerCount += toCopy
+            }
+        }
+
+        val partialHash = hasher.value.toString(16).padStart(16, '0')
+        return CopyHashResult(
+            partialHash = partialHash,
+            totalBytes = totalBytes,
+            headerBytes = headerBuffer.copyOf(headerCount)
+        )
+    }
 
     suspend fun computeHash(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
         context.contentResolver.openInputStream(uri)?.use { input ->

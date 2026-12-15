@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -34,13 +35,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.internal.immutableListOf
 import us.blindmint.codex.R
+import us.blindmint.codex.data.util.ExternalFileImportHelper
 import us.blindmint.codex.domain.library.book.Book
 import us.blindmint.codex.domain.file.CachedFile
 import us.blindmint.codex.domain.file.CachedFileCompat
@@ -63,6 +66,7 @@ import us.blindmint.codex.presentation.main.MainActivityKeyboardManager
 import us.blindmint.codex.presentation.navigator.LocalNavigator
 import us.blindmint.codex.presentation.navigator.Navigator
 import us.blindmint.codex.presentation.navigator.NavigatorTabs
+import us.blindmint.codex.presentation.navigator.rememberNavigator
 import us.blindmint.codex.ui.browse.BrowseModel
 import us.blindmint.codex.ui.browse.BrowseScreen
 import us.blindmint.codex.ui.history.HistoryModel
@@ -78,6 +82,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.reflect.Field
+import java.util.UUID
 import javax.inject.Inject
 
 
@@ -95,17 +100,16 @@ class MainActivity : AppCompatActivity() {
     @Inject lateinit var getBookByContentHash: GetBookByContentHash
     @Inject lateinit var bookRepository: BookRepository
 
-    // Pending file URI from external intent
-    private var pendingFileUri: Uri? = null
-    private var pendingFileUriCounter = 0
-
-    // Mutex to serialize file import operations and prevent race conditions
+    // Mutex to serialize file import operations and orphan cleanup
     private val fileImportMutex = Mutex()
 
-    // State for file import results
-    private val fileImportState = MutableStateFlow<FileImportState?>(null)
+    // One-shot events for external file imports (toasts vs book navigation)
+    private val fileImportEvents = Channel<FileImportEvent>(Channel.BUFFERED)
 
-    data class FileImportState(val bookId: Int, val message: String?)
+    private sealed interface FileImportEvent {
+        data class StatusMessage(val message: String, val isLong: Boolean = false) : FileImportEvent
+        data class OpenBook(val bookId: Int, val message: String?) : FileImportEvent
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Splash screen
@@ -118,10 +122,14 @@ class MainActivity : AppCompatActivity() {
         // Default super
         super.onCreate(savedInstanceState)
 
-        // Handle file open intent from external file managers
-        handleIncomingIntent(intent)
+        // Handle file open intent only on fresh launches, not recreations or Recents relaunches
+        val launchedFromHistory =
+            ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && !launchedFromHistory) {
+            handleIncomingIntent(intent)
+        }
 
-        // Clean up orphaned files in imports folder
+        // Clean up orphaned files in imports folder (serialized with fileImportMutex)
         cleanupOrphanedImports()
 
         // Bigger Cursor size for Room
@@ -193,6 +201,35 @@ class MainActivity : AppCompatActivity() {
 
 
 
+                val initialScreen = if (state.value.showStartScreen) StartScreen
+                else LibraryScreen
+                val activityNavigator = rememberNavigator(initialScreen = initialScreen)
+
+                LaunchedEffect(activityNavigator) {
+                    fileImportEvents.receiveAsFlow().collect { event ->
+                        when (event) {
+                            is FileImportEvent.StatusMessage -> {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    event.message,
+                                    if (event.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                                ).show()
+                            }
+
+                            is FileImportEvent.OpenBook -> {
+                                if (event.bookId > 0) {
+                                    event.message?.let {
+                                        Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show()
+                                    }
+                                    LibraryScreen.refreshListChannel.trySend(0L)
+                                    HistoryScreen.insertHistoryChannel.trySend(event.bookId)
+                                    activityNavigator.popToRootAndPush(ReaderScreen(event.bookId))
+                                }
+                            }
+                        }
+                    }
+                }
+
                 CodexTheme(
                     theme = state.value.theme,
                     isDark = state.value.darkTheme.isDark(),
@@ -200,8 +237,7 @@ class MainActivity : AppCompatActivity() {
                     themeContrast = state.value.themeContrast
                 ) {
                     Navigator(
-                        initialScreen = if (state.value.showStartScreen) StartScreen
-                        else LibraryScreen,
+                        initialScreen = initialScreen,
                         transitionSpec = { lastEvent ->
                             val initialScreen = this.initialState
                             val targetScreen = this.targetState
@@ -250,30 +286,6 @@ class MainActivity : AppCompatActivity() {
                         },
                         backHandlerEnabled = { it != StartScreen }
                      ) { screen ->
-                        // Handle file import state changes
-                        val navigator = LocalNavigator.current
-                        val currentFileImportState by fileImportState.collectAsStateWithLifecycle()
-                        val libraryModel = hiltViewModel<LibraryModel>()
-
-                        LaunchedEffect(currentFileImportState) {
-                            currentFileImportState?.let { state ->
-                                fileImportState.value = null // Consume the state
-
-                                state.message?.let {
-                                    Toast.makeText(this@MainActivity, it, Toast.LENGTH_SHORT).show()
-                                }
-
-                                // Refresh library so the newly imported book appears
-                                LibraryScreen.refreshListChannel.trySend(0L)
-
-                                // Navigate to the reader using atomic pop-and-push to avoid
-                                // intermediate state emissions that cause AnimatedContent to
-                                // briefly compose/dispose transient screens
-                                HistoryScreen.insertHistoryChannel.trySend(state.bookId)
-                                navigator.popToRootAndPush(ReaderScreen(state.bookId))
-                            }
-                        }
-
                         when (screen) {
                             LibraryScreen, HistoryScreen, BrowseScreen, SettingsScreen -> {
                                 NavigatorTabs(
@@ -301,19 +313,25 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            intent.data?.let { uri ->
-                pendingFileUri = uri
-                pendingFileUriCounter++
+        val uri: Uri? = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(
+                intent,
+                Intent.EXTRA_STREAM,
+                Uri::class.java
+            ) ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            else -> null
+        }
 
-                // Launch file import in lifecycleScope
-                lifecycleScope.launch {
-                    processFileImport(uri)
-                }
+        if (uri != null) {
+            val intentMimeType = intent?.type
+            lifecycleScope.launch(Dispatchers.IO) {
+                processFileImport(uri, intentMimeType)
             }
         }
     }
@@ -336,168 +354,156 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Log.w("MainActivity", "Could not resolve file name from URI: $uri", e)
         }
-        // Fall back to URI last path segment
         return uri.lastPathSegment
             ?.substringAfterLast('/')
             ?.takeIf { it.isNotBlank() }
             ?: "import_${System.currentTimeMillis()}"
     }
 
-    /**
-     * Copies a content:// URI to permanent internal storage so the file remains
-     * accessible after the temporary URI permission expires.
-     * Returns the local File, or null if the copy fails.
-     * If a file with the same name already exists in imports, returns that file.
-     */
-    private fun copyToInternalStorage(uri: Uri, fileName: String): File? {
-        val importsDir = File(filesDir, "imports")
-        if (!importsDir.exists()) importsDir.mkdirs()
-
-        val existingFile = importsDir.listFiles()?.find { file ->
-            file.name.endsWith("_$fileName")
-        }
-        if (existingFile != null && existingFile.exists()) {
-            return existingFile
-        }
-
-        val targetFile = File(importsDir, "${System.currentTimeMillis()}_$fileName")
-        val tempFile = File(importsDir, "${targetFile.name}.tmp")
-
-        return try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                BufferedOutputStream(FileOutputStream(tempFile)).use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return null
-
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.delete()
-                return null
-            }
-            targetFile
-        } catch (e: Exception) {
-            e.printStackTrace()
-            tempFile.delete()
-            null
-        }
-    }
-
-    private suspend fun processFileImport(uri: Uri) {
+    private suspend fun processFileImport(uri: Uri, intentMimeType: String?) = withContext(Dispatchers.IO) {
         fileImportMutex.withLock {
+            var tempFile: File? = null
+            var targetFile: File? = null
             try {
-                val fileName = resolveFileName(uri)
-                
-                fileImportState.value = FileImportState(
-                    bookId = -1,
-                    message = getString(R.string.hashing_book)
+                fileImportEvents.trySend(
+                    FileImportEvent.StatusMessage(getString(R.string.hashing_book))
                 )
 
-                val contentHash = withContext(Dispatchers.IO) {
-                    ContentHasher.computePartialHash(this@MainActivity, uri)
+                val rawName = resolveFileName(uri)
+                val sanitizedName = ExternalFileImportHelper.sanitizeFileName(
+                    rawName = rawName,
+                    fallbackBase = "import_${System.currentTimeMillis()}"
+                )
+
+                val importsDir = File(filesDir, "imports")
+                if (!importsDir.exists()) importsDir.mkdirs()
+
+                tempFile = File(importsDir, "${UUID.randomUUID()}.tmp")
+
+                // Open the external URI once: copy to temp storage while computing the 64 KB
+                // partial hash and capturing header bytes for format sniffing.
+                val copyResult = contentResolver.openInputStream(uri)?.use { input ->
+                    BufferedOutputStream(FileOutputStream(tempFile)).use { output ->
+                        ContentHasher.copyAndComputePartialHash(input, output)
+                    }
                 }
 
-                val existingByHash = withContext(Dispatchers.IO) {
-                    getBookByContentHash.execute(contentHash)
-                }
-                
-                if (existingByHash != null) {
-                    fileImportState.value = FileImportState(
-                        bookId = existingByHash.id,
-                        message = getString(R.string.opening_existing_book, existingByHash.title)
+                if (copyResult == null || copyResult.totalBytes <= 0L) {
+                    tempFile.delete()
+                    fileImportEvents.trySend(
+                        FileImportEvent.StatusMessage(
+                            getString(R.string.error_something_went_wrong),
+                            isLong = true
+                        )
                     )
                     return@withLock
                 }
 
-                val importsDir = File(filesDir, "imports")
-                val existingImportFile = importsDir.listFiles()?.find { file ->
-                    file.name.endsWith("_$fileName")
-                }
-
-                if (existingImportFile != null && existingImportFile.exists()) {
-                    val existingBook = withContext(Dispatchers.IO) {
-                        findExistingBook.execute(
-                            filePath = existingImportFile.absolutePath,
-                            fileName = fileName,
-                            fileSize = existingImportFile.length()
+                val existingByHash = getBookByContentHash.execute(copyResult.partialHash)
+                if (existingByHash != null &&
+                    (existingByHash.fileSize <= 0L || existingByHash.fileSize == copyResult.totalBytes)
+                ) {
+                    tempFile.delete()
+                    fileImportEvents.trySend(
+                        FileImportEvent.OpenBook(
+                            bookId = existingByHash.id,
+                            message = getString(R.string.opening_existing_book, existingByHash.title)
                         )
-                    }
-                    if (existingBook != null) {
-                        fileImportState.value = FileImportState(
-                            bookId = existingBook.id,
-                            message = getString(R.string.opening_existing_book, existingBook.title)
-                        )
-                        return@withLock
-                    }
-                }
-
-                val (importCachedFile, importPath) = withContext(Dispatchers.IO) {
-                    val localFile = copyToInternalStorage(uri, fileName)
-                    if (localFile != null) {
-                        val localUri = Uri.fromFile(localFile)
-                        val localCachedFile = CachedFileCompat.fromUri(this@MainActivity, localUri)
-                        Pair(localCachedFile, localFile.absolutePath)
-                    } else {
-                        Pair(null as CachedFile?, "")
-                    }
-                }
-
-                if (importCachedFile == null) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            getString(R.string.error_something_went_wrong),
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                    )
                     return@withLock
                 }
 
-                val result = withContext(Dispatchers.IO) {
-                    getBookFromFile.execute(importCachedFile)
+                val resolvedMime = contentResolver.getType(uri)
+                val preferredMime = when {
+                    ExternalFileImportHelper.inferExtensionFromMimeType(resolvedMime) != null -> resolvedMime
+                    else -> intentMimeType
                 }
+                val finalFileName = ExternalFileImportHelper.ensureSupportedExtension(
+                    sanitizedName = sanitizedName,
+                    mimeType = preferredMime,
+                    header = copyResult.headerBytes,
+                    copiedFile = tempFile
+                )
+
+                targetFile = File(importsDir, "${UUID.randomUUID()}_$finalFileName")
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.delete()
+                    fileImportEvents.trySend(
+                        FileImportEvent.StatusMessage(
+                            getString(R.string.error_something_went_wrong),
+                            isLong = true
+                        )
+                    )
+                    return@withLock
+                }
+                tempFile = null
+
+                val importCachedFile = CachedFileCompat.fromUri(
+                    context = this@MainActivity,
+                    uri = Uri.fromFile(targetFile),
+                    builder = CachedFileCompat.build(
+                        name = finalFileName,
+                        path = targetFile.absolutePath,
+                        size = copyResult.totalBytes,
+                        lastModified = targetFile.lastModified(),
+                        isDirectory = false
+                    )
+                )
+
+                val result = getBookFromFile.execute(importCachedFile)
                 when (result) {
                     is NullableBook.NotNull -> {
                         val bookTitle = result.bookWithCover!!.book.title
-                        val bookWithCorrectPath = result.bookWithCover!!.copy(
+                        val bookWithCorrectPath = result.bookWithCover.copy(
                             book = result.bookWithCover.book.copy(
-                                filePath = importPath,
-                                contentHash = contentHash,
-                                fileSize = importCachedFile.size
+                                filePath = targetFile.absolutePath,
+                                contentHash = copyResult.partialHash,
+                                fileSize = copyResult.totalBytes
                             )
                         )
-                        withContext(Dispatchers.IO) {
-                            insertBook.execute(bookWithCorrectPath)
-                        }
-                        val newBook = withContext(Dispatchers.IO) {
-                            getBookByContentHash.execute(contentHash)
-                        }
+                        insertBook.execute(bookWithCorrectPath)
+                        val newBook = bookRepository.getBookByFilePath(targetFile.absolutePath)
+                            ?: getBookByContentHash.execute(copyResult.partialHash)
                         if (newBook != null) {
-                            fileImportState.value = FileImportState(
-                                bookId = newBook.id,
-                                message = getString(R.string.book_added, bookTitle)
+                            targetFile = null // Persisted cleanly; do not delete in catch
+                            fileImportEvents.trySend(
+                                FileImportEvent.OpenBook(
+                                    bookId = newBook.id,
+                                    message = getString(R.string.book_added, bookTitle)
+                                )
+                            )
+                        } else {
+                            targetFile.delete()
+                            fileImportEvents.trySend(
+                                FileImportEvent.StatusMessage(
+                                    getString(R.string.error_something_went_wrong),
+                                    isLong = true
+                                )
                             )
                         }
                     }
+
                     is NullableBook.Null -> {
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                this@MainActivity,
+                        targetFile.delete()
+                        fileImportEvents.trySend(
+                            FileImportEvent.StatusMessage(
                                 result.message?.asString(this@MainActivity)
                                     ?: getString(R.string.error_something_went_wrong),
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
+                                isLong = true
+                            )
+                        )
                     }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        this@MainActivity,
+                tempFile?.delete()
+                targetFile?.delete()
+                fileImportEvents.trySend(
+                    FileImportEvent.StatusMessage(
                         getString(R.string.error_something_went_wrong),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+                        isLong = true
+                    )
+                )
             }
         }
     }
@@ -505,47 +511,43 @@ class MainActivity : AppCompatActivity() {
     /**
      * Removes orphaned files from the imports folder.
      * Files not referenced by any book in the database are deleted.
-     * Runs asynchronously in the background.
+     * Serialized with [fileImportMutex] so active imports are never deleted mid-copy/parse.
      */
     private fun cleanupOrphanedImports() {
         lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val importsDir = File(filesDir, "imports")
-                if (!importsDir.exists() || !importsDir.isDirectory) {
-                    return@launch
-                }
+            fileImportMutex.withLock {
+                try {
+                    val importsDir = File(filesDir, "imports")
+                    if (!importsDir.exists() || !importsDir.isDirectory) {
+                        return@withLock
+                    }
 
-                val importFiles = importsDir.listFiles() ?: return@launch
-                if (importFiles.isEmpty()) {
-                    return@launch
-                }
+                    val importFiles = importsDir.listFiles() ?: return@withLock
+                    if (importFiles.isEmpty()) {
+                        return@withLock
+                    }
 
-                val existingPathsAndHashes = withContext(Dispatchers.IO) {
-                    bookRepository.getAllFilePathsAndHashes()
-                }
-                val validPaths = existingPathsAndHashes.map { it.first }.toSet()
+                    val existingPathsAndHashes = bookRepository.getAllFilePathsAndHashes()
+                    val validPaths = existingPathsAndHashes.map { it.first }.toSet()
 
-                var deletedCount = 0
-                importFiles.forEach { file ->
-                    val filePath = file.absolutePath
-                    if (filePath !in validPaths) {
-                        if (file.delete()) {
-                            deletedCount++
+                    var deletedCount = 0
+                    importFiles.forEach { file ->
+                        if (file.name.endsWith(".tmp")) return@forEach
+                        val filePath = file.absolutePath
+                        if (filePath !in validPaths) {
+                            if (file.delete()) {
+                                deletedCount++
+                            }
                         }
                     }
-                }
 
-                if (deletedCount > 0) {
-                    Log.i("MainActivity", "Cleaned up $deletedCount orphaned import files")
+                    if (deletedCount > 0) {
+                        Log.i("MainActivity", "Cleaned up $deletedCount orphaned import files")
+                    }
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Error cleaning up orphaned imports", e)
                 }
-            } catch (e: Exception) {
-                Log.e("MainActivity", "Error cleaning up orphaned imports", e)
             }
         }
-    }
-
-    override fun onDestroy() {
-        cacheDir.deleteRecursively()
-        super.onDestroy()
     }
 }

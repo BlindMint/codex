@@ -70,6 +70,16 @@
                 <data android:scheme="content" />
                 <data android:mimeType="application/pdf" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.pdf" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
 
             <!-- TXT files -->
             <intent-filter>
@@ -79,6 +89,16 @@
                 <data android:scheme="file" />
                 <data android:scheme="content" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.txt" />
+                <data android:mimeType="*/*" />
             </intent-filter>
 
             <!-- FB2 files -->
@@ -102,6 +122,14 @@
             </intent-filter>
 
             <!-- HTML files -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:mimeType="text/html" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -179,6 +207,7 @@
                  <data android:scheme="file" />
                  <data android:scheme="content" />
                  <data android:mimeType="application/x-cbr" />
+                 <data android:mimeType="application/vnd.comicbook-rar" />
              </intent-filter>
              <intent-filter>
                  <action android:name="android.intent.action.VIEW" />
@@ -199,6 +228,7 @@
                  <data android:scheme="file" />
                  <data android:scheme="content" />
                  <data android:mimeType="application/x-cbz" />
+                 <data android:mimeType="application/vnd.comicbook+zip" />
              </intent-filter>
              <intent-filter>
                  <action android:name="android.intent.action.VIEW" />
@@ -229,6 +259,25 @@
                  <data android:host="*" />
                  <data android:pathPattern=".*\\.cb7" />
                  <data android:mimeType="*/*" />
+             </intent-filter>
+
+             <!-- Share / Send book files to Codex -->
+             <intent-filter>
+                 <action android:name="android.intent.action.SEND" />
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <data android:mimeType="application/pdf" />
+                 <data android:mimeType="application/epub+zip" />
+                 <data android:mimeType="text/plain" />
+                 <data android:mimeType="text/markdown" />
+                 <data android:mimeType="text/x-markdown" />
+                 <data android:mimeType="text/html" />
+                 <data android:mimeType="application/x-fictionbook+xml" />
+                 <data android:mimeType="application/vnd.oasis.opendocument.flat.text" />
+                 <data android:mimeType="application/x-cbz" />
+                 <data android:mimeType="application/vnd.comicbook+zip" />
+                 <data android:mimeType="application/x-cbr" />
+                 <data android:mimeType="application/vnd.comicbook-rar" />
+                 <data android:mimeType="application/x-cb7" />
              </intent-filter>
         </activity>
 
