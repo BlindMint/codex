@@ -9,6 +9,11 @@ package us.blindmint.codex.data.repository
 import android.app.Application
 import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import us.blindmint.codex.R
 import us.blindmint.codex.data.local.room.BookDao
 import us.blindmint.codex.data.parser.FileParser
@@ -39,15 +44,19 @@ class FileSystemRepositoryImpl @Inject constructor(
     private val fileParser: FileParser
 ) : FileSystemRepository {
 
+    private val scanMutex = Mutex()
+
     /**
      * Gets all matching files from device.
      * Filters by [query] and sorts out not supported file formats and already added files.
      */
-    override suspend fun getFiles(query: String): List<SelectableFile> {
+    override suspend fun getFiles(query: String): List<SelectableFile> = scanMutex.withLock {
+        val scanContext = currentCoroutineContext()
+        scanContext.ensureActive()
         Log.i(GET_FILES, "Getting files from device, query: \"$query\".")
 
         val existingPathsSet = database
-            .getAllBooks()
+            .getAllFilePathsAndHashes()
             .map { it.filePath.lowercase() }
             .toHashSet()
         val supportedExtensions = provideExtensions()
@@ -73,23 +82,6 @@ class FileSystemRepositoryImpl @Inject constructor(
             if (existingPathsSet.contains(path.lowercase())) return false
 
             return true
-        }
-
-        fun CachedFile.getSelectableFilesFromStorage(): List<SelectableFile> {
-            val selectableFiles = mutableListOf<SelectableFile>()
-
-            walk { file ->
-                if (!file.isValid()) return@walk
-
-                selectableFiles.add(
-                    SelectableFile(
-                        data = file,
-                        selected = false
-                    )
-                )
-            }
-
-            return selectableFiles
         }
 
         fun getAllStorages(): List<CachedFile> {
@@ -118,16 +110,22 @@ class FileSystemRepositoryImpl @Inject constructor(
             }
         }
 
-        return try {
+        try {
             val storages = getAllStorages()
             val files = mutableListOf<SelectableFile>()
 
             for (storage in storages) {
-                files.addAll(storage.getSelectableFilesFromStorage())
+                storage.forEachFile(checkCancellation = { scanContext.ensureActive() }) { file ->
+                    if (file.isValid()) {
+                        files.add(SelectableFile(data = file, selected = false))
+                    }
+                }
             }
 
             Log.i(GET_FILES, "Successfully got all matching files.")
             files
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
             Log.e(GET_FILES, "Couldn't get all matching files.")

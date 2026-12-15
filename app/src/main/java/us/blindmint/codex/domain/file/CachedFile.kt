@@ -19,6 +19,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 private const val HEX_CHARS = "0123456789abcdef"
 
@@ -112,9 +113,20 @@ class CachedFile(
     }
 
     fun listFiles(forEach: ((CachedFile) -> Unit)? = null): List<CachedFile> {
-        if (!isDirectory || !canAccess()) return emptyList()
-
         val cachedFiles = mutableListOf<CachedFile>()
+        forEachChild { file ->
+            forEach?.invoke(file)
+            cachedFiles.add(file)
+        }
+        return cachedFiles
+    }
+
+    private fun forEachChild(
+        checkCancellation: () -> Unit = {},
+        action: (CachedFile) -> Unit
+    ) {
+        checkCancellation()
+        if (!isDirectory) return
 
         val nameColumn = DocumentsContract.Document.COLUMN_DISPLAY_NAME
         val uriColumn = DocumentsContract.Document.COLUMN_DOCUMENT_ID
@@ -127,22 +139,18 @@ class CachedFile(
             DocumentsContract.getDocumentId(uri)
         )
 
-        context.contentResolver.query(
-            childrenUri,
-            arrayOf(
-                nameColumn,
-                uriColumn,
-                sizeColumn,
-                lastModifiedColumn,
-                isDirectoryColumn
-            ),
-            null, null, null
-        )?.use { cursor ->
-            if (cursor.count == 0) {
-                return emptyList()
-            }
-
-            try {
+        try {
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    nameColumn,
+                    uriColumn,
+                    sizeColumn,
+                    lastModifiedColumn,
+                    isDirectoryColumn
+                ),
+                null, null, null
+            )?.use { cursor ->
                 val nameIndex = cursor.getColumnIndexOrThrow(nameColumn)
                 val uriIndex = cursor.getColumnIndexOrThrow(uriColumn)
                 val sizeIndex = cursor.getColumnIndexOrThrow(sizeColumn)
@@ -150,6 +158,7 @@ class CachedFile(
                 val isDirectoryIndex = cursor.getColumnIndexOrThrow(isDirectoryColumn)
 
                 while (cursor.moveToNext()) {
+                    checkCancellation()
                     val nameQuery = cursor.getString(nameIndex)
                     val pathQuery = "$path/$nameQuery"
                     val uriQuery = DocumentsContract.buildDocumentUriUsingTree(
@@ -161,7 +170,7 @@ class CachedFile(
                     val isDirectoryQuery = cursor.getString(isDirectoryIndex) ==
                             DocumentsContract.Document.MIME_TYPE_DIR
 
-                    val queryFile = CachedFileCompat.fromUri(
+                    val queryFile = CachedFile(
                         context = context,
                         uri = uriQuery,
                         builder = CachedFileCompat.build(
@@ -173,15 +182,48 @@ class CachedFile(
                         )
                     )
 
-                    forEach?.invoke(queryFile)
-                    cachedFiles.add(queryFile)
+                    action(queryFile)
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    /**
+     * Visits descendants without collecting files. Each directory cursor is closed before
+     * opening another, and only pending directories and visited directory URIs are retained.
+     */
+    fun forEachFile(
+        checkCancellation: () -> Unit = {},
+        action: (CachedFile) -> Unit
+    ) {
+        visitDescendants(includeDirectories = false, checkCancellation, action)
+    }
+
+    private fun visitDescendants(
+        includeDirectories: Boolean,
+        checkCancellation: () -> Unit,
+        action: (CachedFile) -> Unit
+    ) {
+        val pending = ArrayDeque<CachedFile>()
+        val visited = hashSetOf<Uri>()
+        pending.addLast(this)
+        while (pending.isNotEmpty()) {
+            checkCancellation()
+            val directory = pending.removeLast()
+            if (!visited.add(directory.uri)) continue
+            directory.forEachChild(checkCancellation) { child ->
+                if (child.isDirectory) {
+                    if (includeDirectories) action(child)
+                    pending.addLast(child)
+                } else {
+                    action(child)
+                }
             }
         }
-
-        return cachedFiles
     }
 
     fun walk(
@@ -190,18 +232,9 @@ class CachedFile(
     ): List<CachedFile> {
         val cachedFiles = mutableListOf<CachedFile>()
 
-        listFiles {
-            when (it.isDirectory) {
-                false -> {
-                    forEach?.invoke(it)
-                    cachedFiles.add(it)
-                }
-
-                true -> {
-                    if (includeDirectories) cachedFiles.add(it)
-                    cachedFiles.addAll(it.walk(includeDirectories, forEach))
-                }
-            }
+        visitDescendants(includeDirectories, checkCancellation = {}) { file ->
+            if (!file.isDirectory) forEach?.invoke(file)
+            cachedFiles.add(file)
         }
 
         return cachedFiles
