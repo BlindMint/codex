@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import us.blindmint.codex.R
 import us.blindmint.codex.data.util.CachedFileFactory
 import us.blindmint.codex.domain.library.book.Book
@@ -101,36 +103,42 @@ fun BookInfoDetailsPanel(
         editedBook.languages != book.languages
     )
 
-    val cachedFile = remember(displayBook.filePath) {
-        CachedFileFactory.fromBook(context, displayBook)
-    }
+    var showAuthorsEditor by remember { mutableStateOf(false) }
+    var fileSize by remember { mutableStateOf("") }
+    var fileExists by remember { mutableStateOf(true) }
+    var fileExtension by remember { mutableStateOf("") }
+    var displayFilePath by remember(displayBook.filePath) { mutableStateOf(displayBook.filePath) }
 
-    val fileSize = remember(cachedFile) {
-        if (cachedFile != null && cachedFile.canAccess()) {
-            val sizeBytes = cachedFile.size
-            val sizeKB = sizeBytes / 1024f
-            val sizeMB = sizeKB / 1024f
-            when {
-                sizeMB >= 1f -> "%.2f MB".format(sizeMB)
-                sizeKB > 0f -> "%.2f KB".format(sizeKB)
-                else -> ""
-            }
-        } else {
-            ""
-        }
-    }
-
-    val fileExists = remember(cachedFile) {
-        cachedFile.let {
-            it != null && it.canAccess() && !it.isDirectory && provideExtensions()
-                .any { ext ->
-                    it.name.endsWith(ext, ignoreCase = true)
+    LaunchedEffect(displayBook.filePath) {
+        withContext(Dispatchers.IO) {
+            val cachedFile = CachedFileFactory.fromBook(context, displayBook)
+            val accessible = cachedFile != null && cachedFile.canAccess()
+            val computedSize = if (accessible) {
+                val sizeBytes = cachedFile!!.size
+                val sizeKB = sizeBytes / 1024f
+                val sizeMB = sizeKB / 1024f
+                when {
+                    sizeMB >= 1f -> "%.2f MB".format(sizeMB)
+                    sizeKB > 0f -> "%.2f KB".format(sizeKB)
+                    else -> ""
                 }
-        }
-    }
+            } else {
+                ""
+            }
+            val exists = cachedFile != null && accessible && !cachedFile.isDirectory &&
+                provideExtensions().any { ext ->
+                    cachedFile.name.endsWith(ext, ignoreCase = true)
+                }
+            val ext = cachedFile?.name?.substringAfterLast('.', "")?.uppercase() ?: ""
+            val path = cachedFile?.path ?: displayBook.filePath
 
-    val fileExtension = remember(cachedFile) {
-        cachedFile?.name?.substringAfterLast('.', "")?.uppercase() ?: ""
+            withContext(Dispatchers.Main) {
+                fileSize = computedSize
+                fileExists = exists
+                fileExtension = ext
+                displayFilePath = path
+            }
+        }
     }
 
     val dismissAction = {
@@ -221,14 +229,12 @@ fun BookInfoDetailsPanel(
             }
 
             item {
-                BookInfoDetailsBottomSheetItem(
-                    label = stringResource(id = R.string.author),
-                    text = displayBook.authors.firstOrNull() ?: stringResource(id = R.string.unknown_author),
-                    editable = true,
-                    onTextChange = { newAuthor ->
-                        val base = editedBook ?: book
-                        onUpdateEditedBook(base.copy(authors = if (newAuthor.isNotEmpty()) listOf(newAuthor) else emptyList()))
-                    }
+                BookInfoMetadataRow(
+                    title = stringResource(id = R.string.authors),
+                    items = displayBook.authors,
+                    isEditable = true,
+                    forceShowEmpty = true,
+                    onEditClick = { showAuthorsEditor = true }
                 )
             }
 
@@ -284,7 +290,7 @@ fun BookInfoDetailsPanel(
             item {
                 BookInfoDetailsBottomSheetItem(
                     label = stringResource(id = R.string.file_path),
-                    text = cachedFile?.path ?: displayBook.filePath,
+                    text = displayFilePath,
                     editable = false,
                     showError = !fileExists,
                     errorMessage = stringResource(id = R.string.error_no_file),
@@ -335,6 +341,18 @@ fun BookInfoDetailsPanel(
                 }
             }
         }
+    }
+
+    if (showAuthorsEditor) {
+        MetadataItemEditor(
+            title = stringResource(id = R.string.authors),
+            items = displayBook.authors,
+            onItemsChanged = { newAuthors ->
+                val base = editedBook ?: book
+                onUpdateEditedBook(base.copy(authors = newAuthors))
+                showAuthorsEditor = false
+            }
+        )
     }
     }
 }

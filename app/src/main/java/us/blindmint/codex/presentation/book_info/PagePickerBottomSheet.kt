@@ -80,35 +80,39 @@ fun PagePickerBottomSheet(
     LaunchedEffect(book.id) {
         isLoading = true
         pageThumbnails.clear()
-        
-        withContext(Dispatchers.IO) {
+        selectedPage = 0
+
+        val loadedThumbnails = withContext(Dispatchers.IO) {
+            val thumbnails = mutableListOf<ImageBitmap>()
             try {
                 val cachedFile = CachedFileFactory.fromBook(context, book)
-                val rawFile = cachedFile?.rawFile
-                
-                if (rawFile != null && book.isPdf) {
-                    val fd = ParcelFileDescriptor.open(rawFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                    val renderer = PdfRenderer(fd)
-                    
-                    for (i in 0 until minOf(totalPages, 20)) {
-                        val page = renderer.openPage(i)
-                        val width = (page.width * 0.3).toInt().coerceAtLeast(100)
-                        val height = (page.height * 0.3).toInt().coerceAtLeast(150)
-                        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        page.close()
-                        pageThumbnails.add(bitmap.asImageBitmap())
+                if (cachedFile != null && book.isPdf) {
+                    cachedFile.openFileDescriptor()?.use { fd ->
+                        PdfRenderer(fd).use { renderer ->
+                            val rendererPageCount = renderer.pageCount
+                            val requestedPages = if (totalPages > 0) totalPages else rendererPageCount
+                            val maxPages = minOf(requestedPages, rendererPageCount, 20).coerceAtLeast(0)
+
+                            for (i in 0 until maxPages) {
+                                renderer.openPage(i).use { page ->
+                                    val width = (page.width * 0.3).toInt().coerceAtLeast(100)
+                                    val height = (page.height * 0.3).toInt().coerceAtLeast(150)
+                                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    thumbnails.add(bitmap.asImageBitmap())
+                                }
+                            }
+                        }
                     }
-                    
-                    renderer.close()
-                    fd.close()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load page thumbnails", e)
             }
+            thumbnails
         }
-        
+
+        pageThumbnails.addAll(loadedThumbnails)
         isLoading = false
     }
     

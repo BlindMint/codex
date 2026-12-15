@@ -6,6 +6,8 @@
 
 package us.blindmint.codex.ui.book_info
 
+import android.database.sqlite.SQLiteConstraintException
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -20,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import us.blindmint.codex.R
+import us.blindmint.codex.domain.library.book.Book
 import us.blindmint.codex.domain.library.category.Category
 import us.blindmint.codex.data.repository.OpdsRefreshRepository
 import us.blindmint.codex.domain.repository.BookRepository
@@ -164,15 +167,43 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnActionPathDialog -> {
-                    launch {
+                    launch(Dispatchers.IO) {
+                        val currentBook = _state.value.book
+                        val existing = bookRepository.getBookByFilePath(event.path)
+                        if (existing != null && existing.id != currentBook.id) {
+                            withContext(Dispatchers.Main) {
+                                "Another book already uses this file path"
+                                    .showToast(context = event.context)
+                            }
+                            return@launch
+                        }
+
+                        val updatedBook = currentBook.copy(filePath = event.path)
+                        try {
+                            bookRepository.updateBook(updatedBook)
+                        } catch (e: SQLiteConstraintException) {
+                            Log.w("BookInfoModel", "File path conflict for ${event.path}", e)
+                            withContext(Dispatchers.Main) {
+                                "Another book already uses this file path"
+                                    .showToast(context = event.context)
+                            }
+                            return@launch
+                        } catch (e: Exception) {
+                            Log.e("BookInfoModel", "Failed to update file path", e)
+                            withContext(Dispatchers.Main) {
+                                "Failed to update file path"
+                                    .showToast(context = event.context)
+                            }
+                            return@launch
+                        }
+
                         _state.update {
                             it.copy(
-                                book = it.book.copy(
-                                    filePath = event.path
-                                )
+                                book = updatedBook,
+                                editedBook = it.editedBook?.copy(filePath = event.path),
+                                dialog = null
                             )
                         }
-                        bookRepository.updateBook(_state.value.book)
 
                         LibraryScreen.refreshListChannel.trySend(0)
                         HistoryScreen.refreshListChannel.trySend(0)
@@ -290,20 +321,22 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnResetReadingProgress -> {
-                    launch {
-                        val updatedBook = _state.value.book.copy(
-                            scrollIndex = 0,
-                            scrollOffset = 0,
-                            progress = 0f,
-                            currentPage = 0,
-                            lastPageRead = 0,
-                            speedReaderWordIndex = 0,
-                            speedReaderHasBeenOpened = false
+                    launch(Dispatchers.IO) {
+                        val updatedBook = applyProgressReset(
+                            book = _state.value.book,
+                            resetNormalReading = true,
+                            resetSpeedReading = true
                         )
                         bookRepository.updateBook(updatedBook)
                         _state.update {
-                            it.copy(book = updatedBook)
+                            it.copy(
+                                book = updatedBook,
+                                dialog = null
+                            )
                         }
+
+                        LibraryScreen.refreshListChannel.trySend(0)
+                        HistoryScreen.refreshListChannel.trySend(0)
 
                         withContext(Dispatchers.Main) {
                             event.context.getString(R.string.reading_progress_reset).showToast(context = event.context)
@@ -312,39 +345,23 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnActionResetReadingProgress -> {
-                    launch {
-                        val baseBook = _state.value.book.copy(
-                            scrollIndex = 0,
-                            scrollOffset = 0
+                    launch(Dispatchers.IO) {
+                        val finalBook = applyProgressReset(
+                            book = _state.value.book,
+                            resetNormalReading = event.resetNormalReading,
+                            resetSpeedReading = event.resetSpeedReading
                         )
-
-                        val finalBook = if (event.resetNormalReading && event.resetSpeedReading) {
-                            baseBook.copy(
-                                progress = 0f,
-                                currentPage = 0,
-                                lastPageRead = 0,
-                                speedReaderWordIndex = 0,
-                                speedReaderHasBeenOpened = false
-                            )
-                        } else if (event.resetNormalReading) {
-                            baseBook.copy(
-                                progress = 0f,
-                                currentPage = 0,
-                                lastPageRead = 0
-                            )
-                        } else if (event.resetSpeedReading) {
-                            baseBook.copy(
-                                speedReaderWordIndex = 0,
-                                speedReaderHasBeenOpened = false
-                            )
-                        } else {
-                            baseBook
-                        }
 
                         bookRepository.updateBook(finalBook)
                         _state.update {
-                            it.copy(book = finalBook)
+                            it.copy(
+                                book = finalBook,
+                                dialog = null
+                            )
                         }
+
+                        LibraryScreen.refreshListChannel.trySend(0)
+                        HistoryScreen.refreshListChannel.trySend(0)
 
                         withContext(Dispatchers.Main) {
                             event.context.getString(R.string.reading_progress_reset).showToast(context = event.context)
@@ -369,15 +386,15 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnActionTagsDialog -> {
-                    launch {
+                    launch(Dispatchers.IO) {
+                        val updatedBook = _state.value.book.copy(tags = event.tags)
+                        bookRepository.updateBook(updatedBook)
                         _state.update {
                             it.copy(
-                                book = it.book.copy(
-                                    tags = event.tags
-                                )
+                                book = updatedBook,
+                                editedBook = it.editedBook?.copy(tags = event.tags)
                             )
                         }
-                        bookRepository.updateBook(_state.value.book)
 
                         LibraryScreen.refreshListChannel.trySend(0)
                         HistoryScreen.refreshListChannel.trySend(0)
@@ -404,15 +421,15 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnActionSeriesDialog -> {
-                    launch {
+                    launch(Dispatchers.IO) {
+                        val updatedBook = _state.value.book.copy(series = event.series)
+                        bookRepository.updateBook(updatedBook)
                         _state.update {
                             it.copy(
-                                book = it.book.copy(
-                                    series = event.series
-                                )
+                                book = updatedBook,
+                                editedBook = it.editedBook?.copy(series = event.series)
                             )
                         }
-                        bookRepository.updateBook(_state.value.book)
 
                         LibraryScreen.refreshListChannel.trySend(0)
                         HistoryScreen.refreshListChannel.trySend(0)
@@ -439,15 +456,15 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnActionLanguagesDialog -> {
-                    launch {
+                    launch(Dispatchers.IO) {
+                        val updatedBook = _state.value.book.copy(languages = event.languages)
+                        bookRepository.updateBook(updatedBook)
                         _state.update {
                             it.copy(
-                                book = it.book.copy(
-                                    languages = event.languages
-                                )
+                                book = updatedBook,
+                                editedBook = it.editedBook?.copy(languages = event.languages)
                             )
                         }
-                        bookRepository.updateBook(_state.value.book)
 
                         LibraryScreen.refreshListChannel.trySend(0)
                         HistoryScreen.refreshListChannel.trySend(0)
@@ -510,11 +527,18 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnToggleFavorite -> {
-                    val currentBook = _state.value.book
-                    val updatedBook = currentBook.copy(isFavorite = !currentBook.isFavorite)
-                    bookRepository.updateBook(updatedBook)
-                    _state.update { it.copy(book = updatedBook) }
-                    LibraryScreen.refreshListChannel.trySend(0)
+                    launch(Dispatchers.IO) {
+                        val currentBook = _state.value.book
+                        val updatedBook = currentBook.copy(isFavorite = !currentBook.isFavorite)
+                        bookRepository.updateBook(updatedBook)
+                        _state.update {
+                            it.copy(
+                                book = updatedBook,
+                                editedBook = it.editedBook?.copy(isFavorite = updatedBook.isFavorite)
+                            )
+                        }
+                        LibraryScreen.refreshListChannel.trySend(0)
+                    }
                 }
 
                 is BookInfoEvent.OnUpdateEditedBook -> {
@@ -526,8 +550,13 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnConfirmSaveChanges -> {
-                    launch {
-                        val bookToSave = _state.value.editedBook ?: return@launch
+                    launch(Dispatchers.IO) {
+                        val draft = _state.value.editedBook ?: return@launch
+                        val latest = bookRepository.getBooksById(listOf(_state.value.book.id)).firstOrNull()
+                            ?: _state.value.book
+                        // Merge only editable metadata fields onto the latest book so category,
+                        // favorite status, cover, and reading progress are never clobbered.
+                        val bookToSave = mergeEditedMetadata(latest = latest, draft = draft)
                         bookRepository.updateBook(bookToSave)
 
                         _state.update {
@@ -555,13 +584,14 @@ class BookInfoModel @Inject constructor(
                 }
 
                 is BookInfoEvent.OnChangeCategory -> {
-                    launch {
+                    launch(Dispatchers.IO) {
                         val updatedBook = _state.value.book.copy(category = event.category)
                         bookRepository.updateBook(updatedBook)
 
                         _state.update {
                             it.copy(
-                                book = updatedBook
+                                book = updatedBook,
+                                editedBook = it.editedBook?.copy(category = event.category)
                             )
                         }
 
@@ -619,6 +649,43 @@ class BookInfoModel @Inject constructor(
         mutex.withLock {
             yield()
             this.value = function(this.value)
+        }
+    }
+
+    companion object {
+        internal fun applyProgressReset(
+            book: Book,
+            resetNormalReading: Boolean,
+            resetSpeedReading: Boolean
+        ): Book {
+            var updated = book
+            if (resetNormalReading) {
+                updated = updated.copy(
+                    scrollIndex = 0,
+                    scrollOffset = 0,
+                    progress = 0f,
+                    currentPage = 0,
+                    lastPageRead = 0
+                )
+            }
+            if (resetSpeedReading) {
+                updated = updated.copy(
+                    speedReaderWordIndex = 0,
+                    speedReaderHasBeenOpened = false
+                )
+            }
+            return updated
+        }
+
+        internal fun mergeEditedMetadata(latest: Book, draft: Book): Book {
+            return latest.copy(
+                title = draft.title,
+                authors = draft.authors,
+                description = draft.description,
+                tags = draft.tags,
+                series = draft.series,
+                languages = draft.languages
+            )
         }
     }
 }

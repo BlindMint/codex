@@ -6,13 +6,12 @@
 
 package us.blindmint.codex.presentation.book_info
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -25,9 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import us.blindmint.codex.R
 import us.blindmint.codex.ui.book_info.BookInfoEvent
 
 @Composable
@@ -49,7 +46,12 @@ fun BookInfoResetProgressDialog(
                 Text("Which progress do you want to reset?")
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            resetNormalReading = true
+                            resetSpeedReading = false
+                        }
                 ) {
                     RadioButton(
                         selected = resetNormalReading && !resetSpeedReading,
@@ -60,7 +62,12 @@ fun BookInfoResetProgressDialog(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            resetNormalReading = false
+                            resetSpeedReading = true
+                        }
                 ) {
                     RadioButton(
                         selected = !resetNormalReading && resetSpeedReading,
@@ -71,7 +78,12 @@ fun BookInfoResetProgressDialog(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            resetNormalReading = true
+                            resetSpeedReading = true
+                        }
                 ) {
                     RadioButton(
                         selected = resetNormalReading && resetSpeedReading,
@@ -84,13 +96,6 @@ fun BookInfoResetProgressDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { dismissDialog(BookInfoEvent.OnDismissDialog) }
-            ) {
-                Text("Cancel")
-            }
-        },
-        dismissButton = {
-            TextButton(
                 onClick = {
                     actionResetReadingProgress(
                         BookInfoEvent.OnActionResetReadingProgress(
@@ -102,6 +107,13 @@ fun BookInfoResetProgressDialog(
                 }
             ) {
                 Text("Reset")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { dismissDialog(BookInfoEvent.OnDismissDialog) }
+            ) {
+                Text("Cancel")
             }
         }
     )
