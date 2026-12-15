@@ -151,24 +151,49 @@ class CachedFile(
                 ),
                 null, null, null
             )?.use { cursor ->
-                val nameIndex = cursor.getColumnIndexOrThrow(nameColumn)
-                val uriIndex = cursor.getColumnIndexOrThrow(uriColumn)
-                val sizeIndex = cursor.getColumnIndexOrThrow(sizeColumn)
-                val lastModifiedIndex = cursor.getColumnIndexOrThrow(lastModifiedColumn)
-                val isDirectoryIndex = cursor.getColumnIndexOrThrow(isDirectoryColumn)
+                val nameIndex = cursor.getColumnIndex(nameColumn)
+                val uriIndex = cursor.getColumnIndex(uriColumn)
+                val sizeIndex = cursor.getColumnIndex(sizeColumn)
+                val lastModifiedIndex = cursor.getColumnIndex(lastModifiedColumn)
+                val isDirectoryIndex = cursor.getColumnIndex(isDirectoryColumn)
+
+                if (uriIndex < 0) return
 
                 while (cursor.moveToNext()) {
                     checkCancellation()
-                    val nameQuery = cursor.getString(nameIndex)
+                    val documentId = if (!cursor.isNull(uriIndex)) cursor.getString(uriIndex) else null
+                    if (documentId.isNullOrBlank()) continue
+
+                    val rawName = if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                        cursor.getString(nameIndex)
+                    } else {
+                        null
+                    }
+                    val nameQuery = rawName?.takeIf { it.isNotBlank() }
+                        ?: documentId.substringAfterLast('/').substringAfterLast(':')
+                    if (nameQuery.isBlank()) continue
+
                     val pathQuery = "$path/$nameQuery"
                     val uriQuery = DocumentsContract.buildDocumentUriUsingTree(
                         uri,
-                        cursor.getString(uriIndex)
+                        documentId
                     )
-                    val sizeQuery = cursor.getLong(sizeIndex)
-                    val lastModifiedQuery = cursor.getLong(lastModifiedIndex)
-                    val isDirectoryQuery = cursor.getString(isDirectoryIndex) ==
-                            DocumentsContract.Document.MIME_TYPE_DIR
+                    val sizeQuery = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        cursor.getLong(sizeIndex)
+                    } else {
+                        0L
+                    }
+                    val lastModifiedQuery = if (lastModifiedIndex >= 0 && !cursor.isNull(lastModifiedIndex)) {
+                        cursor.getLong(lastModifiedIndex)
+                    } else {
+                        0L
+                    }
+                    val mimeType = if (isDirectoryIndex >= 0 && !cursor.isNull(isDirectoryIndex)) {
+                        cursor.getString(isDirectoryIndex)
+                    } else {
+                        null
+                    }
+                    val isDirectoryQuery = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
 
                     val queryFile = CachedFile(
                         context = context,
