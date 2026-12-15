@@ -16,8 +16,6 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -98,42 +96,32 @@ fun SpeedReadingSettingsBottomSheet(
 
         // Remember previous values for center word restoration
         val savedValues = remember { mutableStateOf<Triple<Boolean, Boolean, Int>?>(null) }
-        val centerWordApplied = remember { mutableStateOf(false) }
 
         // Remember previous vertical indicators size for toggle restoration
-        val savedVerticalIndicatorsSize = remember { mutableIntStateOf(8) }
+        val savedVerticalIndicatorsSize = remember { mutableIntStateOf(verticalIndicatorsSize.coerceAtLeast(8)) }
 
-        // Handle automatic changes when centerWord changes
-        androidx.compose.runtime.SideEffect {
-            if (centerWord) {
-                if (!centerWordApplied.value) {
-                    savedValues.value = Triple(accentCharacterEnabled, showVerticalIndicators, verticalIndicatorsSize)
-                    onAccentCharacterEnabledChange(false)
-                    onShowVerticalIndicatorsChange(false)
-                    onVerticalIndicatorsSizeChange(0)
-                    centerWordApplied.value = true
-                }
+        val handleCenterWordChange: (Boolean) -> Unit = { enabled ->
+            onCenterWordChange(enabled)
+            if (enabled) {
+                savedValues.value = Triple(accentCharacterEnabled, showVerticalIndicators, verticalIndicatorsSize)
+                onAccentCharacterEnabledChange(false)
+                onShowVerticalIndicatorsChange(false)
+                onVerticalIndicatorsSizeChange(0)
             } else {
-                if (centerWordApplied.value) {
-                    // When disabling Center word, always re-enable both features
-                    onAccentCharacterEnabledChange(true)
-                    onShowVerticalIndicatorsChange(true)
-                    // Restore vertical indicators size to saved value or default to 8
-                    val sizeToRestore = savedValues.value?.third?.takeIf { it > 0 } ?: 8
-                    onVerticalIndicatorsSizeChange(sizeToRestore)
-                    savedValues.value = null
-                    centerWordApplied.value = false
-                }
+                val saved = savedValues.value
+                onAccentCharacterEnabledChange(saved?.first ?: true)
+                onShowVerticalIndicatorsChange(saved?.second ?: true)
+                val sizeToRestore = saved?.third?.takeIf { it > 0 } ?: 8
+                onVerticalIndicatorsSizeChange(sizeToRestore)
+                savedValues.value = null
             }
         }
 
-        // Handle vertical indicators toggle - save size when disabling, restore when enabling
-        androidx.compose.runtime.SideEffect {
-            if (showVerticalIndicators && verticalIndicatorsSize == 0) {
-                // Toggle is being enabled and size is 0, restore to saved value
-                onVerticalIndicatorsSizeChange(savedVerticalIndicatorsSize.intValue)
-            } else if (!showVerticalIndicators && verticalIndicatorsSize > 0) {
-                // Toggle is being disabled, save current size and set to 0
+        val handleShowVerticalIndicatorsChange: (Boolean) -> Unit = { enabled ->
+            onShowVerticalIndicatorsChange(enabled)
+            if (enabled && verticalIndicatorsSize == 0) {
+                onVerticalIndicatorsSizeChange(savedVerticalIndicatorsSize.intValue.coerceAtLeast(1))
+            } else if (!enabled && verticalIndicatorsSize > 0) {
                 savedVerticalIndicatorsSize.intValue = verticalIndicatorsSize
                 onVerticalIndicatorsSizeChange(0)
             }
@@ -192,7 +180,7 @@ fun SpeedReadingSettingsBottomSheet(
                             accentOpacity = accentOpacity,
                             onAccentOpacityChange = onAccentOpacityChange,
                             showVerticalIndicators = showVerticalIndicators,
-                            onShowVerticalIndicatorsChange = onShowVerticalIndicatorsChange,
+                            onShowVerticalIndicatorsChange = handleShowVerticalIndicatorsChange,
                             verticalIndicatorsSize = verticalIndicatorsSize,
                             onVerticalIndicatorsSizeChange = onVerticalIndicatorsSizeChange,
                             showHorizontalBars = showHorizontalBars,
@@ -214,7 +202,7 @@ fun SpeedReadingSettingsBottomSheet(
                             osdEnabled = osdEnabled,
                              onOsdEnabledChange = onOsdEnabledChange,
                              centerWord = centerWord,
-                             onCenterWordChange = onCenterWordChange,
+                             onCenterWordChange = handleCenterWordChange,
                              customFontEnabled = customFontEnabled,
                              onCustomFontChanged = onCustomFontEnabledChange,
                              selectedFontFamily = selectedFontFamily,
@@ -244,7 +232,7 @@ fun SpeedReadingSettingsBottomSheet(
                              accentOpacity = accentOpacity,
                              onAccentOpacityChange = onAccentOpacityChange,
                              showVerticalIndicators = showVerticalIndicators,
-                             onShowVerticalIndicatorsChange = onShowVerticalIndicatorsChange,
+                             onShowVerticalIndicatorsChange = handleShowVerticalIndicatorsChange,
                              verticalIndicatorsSize = verticalIndicatorsSize,
                              onVerticalIndicatorsSizeChange = onVerticalIndicatorsSizeChange,
                              showHorizontalBars = showHorizontalBars,
@@ -266,7 +254,7 @@ fun SpeedReadingSettingsBottomSheet(
                              osdEnabled = osdEnabled,
                              onOsdEnabledChange = onOsdEnabledChange,
                              centerWord = centerWord,
-                             onCenterWordChange = onCenterWordChange,
+                             onCenterWordChange = handleCenterWordChange,
                              focusIndicators = focusIndicators,
                              onFocusIndicatorsChange = onFocusIndicatorsChange,
                              customFontEnabled = customFontEnabled,

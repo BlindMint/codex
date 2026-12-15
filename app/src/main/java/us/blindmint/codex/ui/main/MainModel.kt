@@ -902,9 +902,9 @@ class MainModel @Inject constructor(
 
             is MainEvent.OnChangeSpeedReadingAccentColor -> handleDatastoreUpdate(
                 key = DataStoreConstants.SPEED_READING_ACCENT_COLOR,
-                value = "%08X".format(event.value),
+                value = MainState.formatArgbHex(event.value),
                 updateState = {
-                    it.copy(speedReadingAccentColor = this.toLongOrNull(16) ?: 0xFFFF0000)
+                    it.copy(speedReadingAccentColor = MainState.parseArgbHex(this, 0xFFFF0000L))
                 }
             )
 
@@ -974,9 +974,9 @@ class MainModel @Inject constructor(
 
             is MainEvent.OnChangeSpeedReadingHorizontalBarsColor -> handleDatastoreUpdate(
                 key = DataStoreConstants.SPEED_READING_HORIZONTAL_BARS_COLOR,
-                value = "%08X".format(event.value),
+                value = MainState.formatArgbHex(event.value),
                 updateState = {
-                    it.copy(speedReadingHorizontalBarsColor = this.toLongOrNull(16) ?: 0xFF424242)
+                    it.copy(speedReadingHorizontalBarsColor = MainState.parseArgbHex(this, 0xFF424242L))
                 }
             )
 

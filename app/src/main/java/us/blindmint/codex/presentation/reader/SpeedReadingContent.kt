@@ -119,7 +119,7 @@ fun SpeedReadingContent(
 
     // Use words.size as key to ensure state resets when book changes (new words loaded)
     var currentWordIndex by remember(words.size) { mutableIntStateOf(initialWordIndex) }
-    var lastProgressSaveIndex by remember { mutableIntStateOf(startingWordIndex) }
+    var lastProgressSaveIndex by remember(words.size, initialWordIndex) { mutableIntStateOf(initialWordIndex) }
     var lastNavigationDirection by remember { mutableIntStateOf(0) }
     var showQuickWpmMenu by remember { mutableStateOf(false) }
     var showCountdown by remember { mutableStateOf(false) }
@@ -127,6 +127,13 @@ fun SpeedReadingContent(
     val wordFontSize = wordSize.sp
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
+
+    val latestWordIndex by rememberUpdatedState(currentWordIndex)
+    val latestTotalWords by rememberUpdatedState(totalWords)
+    val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
+    val latestOnPlayPause by rememberUpdatedState(onPlayPause)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestWords by rememberUpdatedState(words)
 
     // Note: currentWordIndex is initialized with initialWordIndex and will be updated
     // by user navigation. We don't reset it here to avoid race conditions
@@ -136,39 +143,31 @@ fun SpeedReadingContent(
     LaunchedEffect(initialWordIndex) {
         if (currentWordIndex != initialWordIndex) {
             currentWordIndex = initialWordIndex
+            lastProgressSaveIndex = initialWordIndex
         }
     }
 
     // Handle word navigation
     val handleNavigateWord: (Int) -> Unit = { direction ->
-        val newIndex = (currentWordIndex + direction).coerceIn(0, words.size - 1)
-        if (newIndex != currentWordIndex) {
-            currentWordIndex = newIndex
-            lastNavigationDirection = direction
-            // Pause auto-play when manually navigating
-            if (isPlaying) {
-                Log.d("SPEED_READER", "Navigation pause: currentWordIndex=$currentWordIndex, totalWords=$totalWords")
-                onPlayPause()
-                // Save progress immediately when manually pausing
-                val globalWordIndex = startingWordIndex + currentWordIndex
-                val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                Log.d("SPEED_READER", "Navigation saving: globalWordIndex=$globalWordIndex, newProgress=$newProgress")
-                onSaveProgress(newProgress, globalWordIndex)
+        val currentWords = latestWords
+        if (currentWords.isNotEmpty()) {
+            val newIndex = (latestWordIndex + direction).coerceIn(0, currentWords.size - 1)
+            if (newIndex != latestWordIndex) {
+                currentWordIndex = newIndex
+                lastNavigationDirection = direction
+                // Pause auto-play when manually navigating (pause effect handles saving)
+                if (latestIsPlaying) {
+                    latestOnPlayPause()
+                }
             }
         }
     }
+    val latestHandleNavigateWord by rememberUpdatedState(handleNavigateWord)
 
-    // Register navigation callback
+    // Register navigation callback once using always-fresh state references
     LaunchedEffect(Unit) {
         onRegisterNavigationCallback { direction ->
-            handleNavigateWord(direction)
-        }
-    }
-
-    // Register the navigation callback
-    LaunchedEffect(Unit) {
-        onRegisterNavigationCallback { direction ->
-            handleNavigateWord(direction)
+            latestHandleNavigateWord(direction)
         }
     }
 
@@ -240,44 +239,42 @@ fun SpeedReadingContent(
         }
     }
 
-    // Save progress on manual navigation (every word), but not during playback
+    // Save progress on manual navigation when paused, avoiding redundant write on initial open
     LaunchedEffect(currentWordIndex) {
-        if (totalWords > 0 && !isPlaying) {
+        if (totalWords > 0 && !isPlaying && currentWordIndex != lastProgressSaveIndex) {
+            lastProgressSaveIndex = currentWordIndex
             val globalWordIndex = startingWordIndex + currentWordIndex
             val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
             onProgressUpdate(newProgress, globalWordIndex)
         }
     }
 
-    // Save progress on pause (during playback)
+    // Save progress once whenever playback transitions from playing to paused
     var wasPlaying by remember { mutableStateOf(false) }
     LaunchedEffect(isPlaying) {
-        if (wasPlaying && !isPlaying && words.isNotEmpty()) {
-            val globalWordIndex = startingWordIndex + currentWordIndex
-            val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-            onSaveProgress(newProgress, globalWordIndex)
+        if (wasPlaying && !isPlaying && latestWords.isNotEmpty() && latestTotalWords > 0) {
+            val globalWordIndex = startingWordIndex + latestWordIndex
+            lastProgressSaveIndex = latestWordIndex
+            val newProgress = (globalWordIndex.toFloat() / latestTotalWords).coerceIn(0f, 1f)
+            latestOnSaveProgress(newProgress, globalWordIndex)
         }
         wasPlaying = isPlaying
     }
 
-    // Periodically save progress during active playback to prevent lost progress on crash/app kill
-    // Saves every 30 seconds (or ~1000-3000 words depending on WPM)
-    LaunchedEffect(isPlaying, currentWordIndex) {
+    // Periodically save progress during active playback (keyed only on play state & book words,
+    // never on currentWordIndex, so we don't flood Room on every single word).
+    LaunchedEffect(isPlaying, words) {
         if (isPlaying && words.isNotEmpty()) {
-            val saveIntervalWords = 1000 // Save every ~1000 words (adjustable)
-            var lastSavedWordIndex = -1
-            
-            while (isPlaying) {
-                val currentGlobalWordIndex = startingWordIndex + currentWordIndex
-                
-                // Save if we've advanced by saveIntervalWords words since last save
-                if (lastSavedWordIndex < 0 || currentGlobalWordIndex - lastSavedWordIndex >= saveIntervalWords) {
-                    val newProgress = (currentGlobalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                    onSaveProgress(newProgress, currentGlobalWordIndex)
+            var lastSavedWordIndex = latestWordIndex
+            while (true) {
+                delay(10_000L)
+                val currentGlobalWordIndex = startingWordIndex + latestWordIndex
+                if (currentGlobalWordIndex != lastSavedWordIndex && latestTotalWords > 0) {
+                    val newProgress = (currentGlobalWordIndex.toFloat() / latestTotalWords).coerceIn(0f, 1f)
+                    latestOnSaveProgress(newProgress, currentGlobalWordIndex)
                     lastSavedWordIndex = currentGlobalWordIndex
+                    lastProgressSaveIndex = latestWordIndex
                 }
-                
-                delay(500) // Check every half second
             }
         }
     }
@@ -359,13 +356,7 @@ fun SpeedReadingContent(
                                    position.x < tapZoneWidth -> {
                                        // Left tap zone - navigate back (or pause if playing)
                                        if (isPlaying) {
-                                           Log.d("SPEED_READER", "Left tap pause: currentWordIndex=$currentWordIndex, totalWords=$totalWords")
                                            onPlayPause()
-                                           // Save progress immediately when manually pausing
-                                           val globalWordIndex = startingWordIndex + currentWordIndex
-                                           val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                                           Log.d("SPEED_READER", "Left tap saving: globalWordIndex=$globalWordIndex, newProgress=$newProgress")
-                                           onSaveProgress(newProgress, globalWordIndex)
                                        } else {
                                            navigateWord(-1)
                                        }
@@ -373,29 +364,14 @@ fun SpeedReadingContent(
                                    position.x > width - tapZoneWidth -> {
                                        // Right tap zone - navigate forward (or pause if playing)
                                        if (isPlaying) {
-                                           Log.d("SPEED_READER", "Right tap pause: currentWordIndex=$currentWordIndex, totalWords=$totalWords")
                                            onPlayPause()
-                                           // Save progress immediately when manually pausing
-                                           val globalWordIndex = startingWordIndex + currentWordIndex
-                                           val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                                           Log.d("SPEED_READER", "Right tap saving: globalWordIndex=$globalWordIndex, newProgress=$newProgress")
-                                           onSaveProgress(newProgress, globalWordIndex)
                                        } else {
                                            navigateWord(1)
                                        }
                                    }
                                    else -> {
-                                       // Middle tap zone - always toggle play/pause
-                                       val wasPlaying = isPlaying
-                                       Log.d("SPEED_READER", "Middle tap: wasPlaying=$wasPlaying, currentWordIndex=$currentWordIndex")
+                                       // Middle tap zone - toggle play/pause (pause effect persists progress)
                                        onPlayPause()
-                                       // Save progress immediately when manually pausing
-                                       if (wasPlaying && !isPlaying) {
-                                           val globalWordIndex = startingWordIndex + currentWordIndex
-                                           val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                                           Log.d("SPEED_READER", "Middle tap saving: globalWordIndex=$globalWordIndex, newProgress=$newProgress")
-                                           onSaveProgress(newProgress, globalWordIndex)
-                                       }
                                    }
                              }
                         }
@@ -688,13 +664,7 @@ fun SpeedReadingContent(
                         modifier = Modifier
                             .size(72.dp)
                             .noRippleClickable {
-                                val wasPlaying = isPlaying
                                 onPlayPause()
-                                if (wasPlaying && !isPlaying) {
-                                    val globalWordIndex = startingWordIndex + currentWordIndex
-                                    val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                                    onSaveProgress(newProgress, globalWordIndex)
-                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -779,13 +749,7 @@ fun SpeedReadingContent(
                         ),
                         modifier = Modifier.noRippleClickable {
                             if (isPlaying) {
-                                Log.d("SPEED_READER", "WPM tap pause: currentWordIndex=$currentWordIndex, totalWords=$totalWords")
                                 onPlayPause()
-                                // Save progress immediately when manually pausing
-                                val globalWordIndex = startingWordIndex + currentWordIndex
-                                val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                                Log.d("SPEED_READER", "WPM tap saving: globalWordIndex=$globalWordIndex, newProgress=$newProgress")
-                                onSaveProgress(newProgress, globalWordIndex)
                             }
                             showQuickWpmMenu = true
                         }
@@ -799,13 +763,7 @@ fun SpeedReadingContent(
                             .size(20.dp)
                             .noRippleClickable {
                                 if (isPlaying) {
-                                    Log.d("SPEED_READER", "Book icon tap pause: currentWordIndex=$currentWordIndex, totalWords=$totalWords")
                                     onPlayPause()
-                                    // Save progress immediately when manually pausing
-                                    val globalWordIndex = startingWordIndex + currentWordIndex
-                                    val newProgress = (globalWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
-                                    Log.d("SPEED_READER", "Book icon saving: globalWordIndex=$globalWordIndex, newProgress=$newProgress")
-                                    onSaveProgress(newProgress, globalWordIndex)
                                 }
                                 onShowWordPicker()
                             }

@@ -195,7 +195,7 @@ data class MainState(
     val speedReadingOsdEnabled: Boolean = provideDefaultValue { true },
     val speedReadingWordSize: Int = provideDefaultValue { 48 },
     val speedReadingAccentCharacterEnabled: Boolean = provideDefaultValue { true },
-    val speedReadingAccentColor: Long = provideDefaultValue { Color(0xFFFF0000).toArgb().toLong() }, // Bright red
+    val speedReadingAccentColor: Long = provideDefaultValue { 0xFFFF0000L }, // Bright red
     val speedReadingAccentOpacity: Float = provideDefaultValue { 1.0f },
     val speedReadingShowVerticalIndicators: Boolean = provideDefaultValue { true },
     val speedReadingVerticalIndicatorsSize: Int = provideDefaultValue { 8 },
@@ -204,7 +204,7 @@ data class MainState(
     val speedReadingHorizontalBarsThickness: Int = provideDefaultValue { 2 },
     val speedReadingHorizontalBarsLength: Float = provideDefaultValue { 0.9f },
     val speedReadingHorizontalBarsDistance: Int = provideDefaultValue { 8 },
-    val speedReadingHorizontalBarsColor: Long = provideDefaultValue { Color(0xFF424242).toArgb().toLong() }, // Medium-dark gray
+    val speedReadingHorizontalBarsColor: Long = provideDefaultValue { 0xFF424242L }, // Medium-dark gray
     val speedReadingHorizontalBarsOpacity: Float = provideDefaultValue { 1.0f },
     val speedReadingFocalPointPosition: Float = provideDefaultValue { 0.38f },
     val speedReadingOsdHeight: Float = provideDefaultValue { 0.2f },
@@ -217,6 +217,14 @@ data class MainState(
     val speedReadingKeepScreenOn: Boolean = provideDefaultValue { true },
 ) : Parcelable {
     companion object {
+        internal fun formatArgbHex(argb: Long): String = "%08X".format(argb and 0xFFFFFFFFL)
+
+        internal fun parseArgbHex(hex: String, fallback: Long): Long {
+            val cleaned = hex.trim().removePrefix("#")
+            if (cleaned.length > 8) return fallback and 0xFFFFFFFFL
+            return cleaned.toLongOrNull(16)?.and(0xFFFFFFFFL) ?: (fallback and 0xFFFFFFFFL)
+        }
+
         private fun <D> provideDefaultValue(calculation: () -> D): D {
             return calculation()
         }
@@ -624,7 +632,7 @@ data class MainState(
                     ) { speedReadingAccentCharacterEnabled },
 
                     speedReadingAccentColor = provideValue(
-                        SPEED_READING_ACCENT_COLOR, convert = { toLongOrNull(16) ?: 0xFFFF0000 }
+                        SPEED_READING_ACCENT_COLOR, convert = { parseArgbHex(this, 0xFFFF0000L) }
                     ) { speedReadingAccentColor },
 
                     speedReadingAccentOpacity = provideValue(
@@ -660,7 +668,7 @@ data class MainState(
                     ) { speedReadingHorizontalBarsDistance },
 
                     speedReadingHorizontalBarsColor = provideValue(
-                        SPEED_READING_HORIZONTAL_BARS_COLOR, convert = { toLongOrNull(16) ?: 0xFF424242 }
+                        SPEED_READING_HORIZONTAL_BARS_COLOR, convert = { parseArgbHex(this, 0xFF424242L) }
                     ) { speedReadingHorizontalBarsColor },
 
                     speedReadingHorizontalBarsOpacity = provideValue(

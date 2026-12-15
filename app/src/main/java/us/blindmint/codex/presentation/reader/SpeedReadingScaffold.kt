@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -122,6 +123,7 @@ fun SpeedReadingScaffold(
     val activity = LocalActivity.current
 
     var selectedWordIndex by remember { mutableIntStateOf(-1) } // Start invalid, set when ready
+    var liveWordIndex by remember { mutableIntStateOf(-1) }
     var realTimeProgress by remember { mutableFloatStateOf(currentProgress) } // Live progress updates
 
     // Debounce WPM updates to prevent excessive screen re-renders
@@ -134,12 +136,14 @@ fun SpeedReadingScaffold(
         localWpm = wpm
     }
 
-    // Debounce WPM updates during slider dragging to prevent excessive re-renders
+    // Debounce WPM updates during slider dragging without triggering a startup write
     LaunchedEffect(localWpm) {
         debounceJob?.cancel()
-        debounceJob = coroutineScope.launch {
-            delay(300) // 300ms debounce
-            onWpmChange(localWpm)
+        if (localWpm != wpm) {
+            debounceJob = coroutineScope.launch {
+                delay(300) // 300ms debounce
+                onWpmChange(localWpm)
+            }
         }
     }
 
@@ -150,28 +154,34 @@ fun SpeedReadingScaffold(
 
     // Store parent callbacks to avoid name collision
     val parentOnChangeProgress = onChangeProgress
- 
+
     // Update realTimeProgress when currentProgress changes (for UI display)
     LaunchedEffect(currentProgress) {
         realTimeProgress = currentProgress
     }
 
-    // Control system bar visibility and screen timeout based on play state and keep screen on setting
+    // Control system bar visibility and screen timeout independently; always clean up on dispose
     LaunchedEffect(isPlaying, keepScreenOn) {
         val window = activity.window
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-        if (isPlaying && keepScreenOn) {
-            // Hide system bars when playing for immersive reading
+        if (isPlaying) {
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
-            // Keep screen on during playback if setting is enabled
+        } else {
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
+
+        if (isPlaying && keepScreenOn) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
-            // Show system bars when paused
-            insetsController.show(WindowInsetsCompat.Type.systemBars())
-            // Allow screen timeout when paused or setting is disabled
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    DisposableEffect(activity) {
+        onDispose {
+            activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -186,6 +196,7 @@ fun SpeedReadingScaffold(
         if (words.isNotEmpty() && initialWordIndex >= 0) {
             val wordIndex = initialWordIndex.coerceIn(0, words.size - 1)
             selectedWordIndex = wordIndex
+            liveWordIndex = wordIndex
         }
     }
 
@@ -201,10 +212,13 @@ fun SpeedReadingScaffold(
                             navigationIcon = {
                                 androidx.compose.material3.IconButton(onClick = {
                                     if (words.isNotEmpty()) {
-                                        val totalWords = words.size
-                                        val wordIndex = (realTimeProgress * totalWords).toInt().coerceIn(0, totalWords - 1)
-                                        Log.d("SPEED_READER", "Exit: saving progress=$realTimeProgress, wordIndex=$wordIndex")
-                                        onSaveProgress(realTimeProgress, wordIndex)
+                                        val wordIndex = if (liveWordIndex >= 0) {
+                                            liveWordIndex.coerceIn(0, words.lastIndex)
+                                        } else {
+                                            (realTimeProgress * words.size).toInt().coerceIn(0, words.lastIndex)
+                                        }
+                                        val progressToSave = wordIndex.toFloat() / words.size
+                                        onSaveProgress(progressToSave, wordIndex)
                                     }
                                     onExitSpeedReading()
                                 }) {
@@ -217,7 +231,10 @@ fun SpeedReadingScaffold(
                            },
                            actions = {
                               androidx.compose.material3.IconButton(onClick = {
-                                  if (isPlaying) onPlayPause()
+                                  if (isPlaying) {
+                                      isPlaying = false
+                                      onPlayPause()
+                                  }
                                   onShowSpeedReadingSettings()
                               }) {
                                   androidx.compose.material3.Icon(
@@ -319,12 +336,14 @@ fun SpeedReadingScaffold(
                    onProgressUpdate = { progress, wordIndex ->
                        // Update real-time progress for UI display
                        realTimeProgress = progress
-                       // Also update the underlying book progress periodically
+                       liveWordIndex = wordIndex
+                       // Also update the underlying book progress
                        parentOnChangeProgress(progress, wordIndex)
                    },
                     onSaveProgress = { progress, wordIndex ->
                         // Immediate progress save for manual pauses (no throttling)
                         realTimeProgress = progress
+                        liveWordIndex = wordIndex
                         onSaveProgress(progress, wordIndex)
                     },
                     onLastWordReached = {
@@ -345,12 +364,11 @@ fun SpeedReadingScaffold(
                 confirmButton = {
                     androidx.compose.material3.TextButton(
                         onClick = {
-                            // Restart from beginning
+                            // Restart from beginning (single progress save)
                             selectedWordIndex = 0
+                            liveWordIndex = 0
                             realTimeProgress = 0f
                             onSaveProgress(0f, 0)
-                            onWordPicked(0)
-                            parentOnChangeProgress(0f, 0)
                             showLastWordDialog = false
                             isPlaying = true
                         }
@@ -379,14 +397,14 @@ fun SpeedReadingScaffold(
             refreshKey = wordPickerRefreshKey,
             onDismiss = { showWordPicker = false },
             onConfirm = { progress, wordIndexInText ->
-                if (isPlaying) onPlayPause()
+                if (isPlaying) {
+                    isPlaying = false
+                    onPlayPause()
+                }
                 selectedWordIndex = wordIndexInText
+                liveWordIndex = wordIndexInText
                 realTimeProgress = progress
                 onSaveProgress(progress, wordIndexInText)
-                // Notify parent that user picked a word - use global index directly
-                onWordPicked(wordIndexInText)
-                // Also notify parent to ensure proper state update
-                parentOnChangeProgress(progress, wordIndexInText)
             }
         )
     }

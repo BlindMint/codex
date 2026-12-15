@@ -7,8 +7,11 @@
 package us.blindmint.codex.ui.reader
 
 import android.os.Parcelable
-import android.util.Log
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -16,7 +19,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.parcelize.Parcelize
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import us.blindmint.codex.domain.navigator.Screen
 import us.blindmint.codex.presentation.core.util.LocalActivity
 import us.blindmint.codex.presentation.core.util.calculateProgress
@@ -30,8 +32,8 @@ import us.blindmint.codex.presentation.reader.SpeedReadingSettingsBottomSheet
 import us.blindmint.codex.presentation.reader.MissingBookFileDialog
 import us.blindmint.codex.ui.library.LibraryScreen
 import us.blindmint.codex.ui.history.HistoryScreen
+import us.blindmint.codex.ui.main.MainEvent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalConfiguration
@@ -75,217 +77,56 @@ data class SpeedReadingScreen(
             insetsController.isAppearanceLightStatusBars = !isDarkTheme
         }
 
-        // Speed reading settings state
-        val wpm = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(mainState.value.speedReadingWpm) }
-        val speedReadingManualSentencePauseEnabled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingManualSentencePauseEnabled) }
-        val speedReadingSentencePauseDuration = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(mainState.value.speedReadingSentencePauseDuration) }
-        val speedReadingOsdEnabled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingOsdEnabled) }
-        val speedReadingWordSize = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(mainState.value.speedReadingWordSize) }
-        val speedReadingAccentCharacterEnabled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingAccentCharacterEnabled) }
-        val speedReadingAccentColor = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.graphics.Color(mainState.value.speedReadingAccentColor.toInt())) }
-        val speedReadingAccentOpacity = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(mainState.value.speedReadingAccentOpacity) }
-        val speedReadingShowVerticalIndicators = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingShowVerticalIndicators) }
-        val speedReadingVerticalIndicatorsSize = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(mainState.value.speedReadingVerticalIndicatorsSize) }
-        val speedReadingVerticalIndicatorType = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingVerticalIndicatorType) }
-        val speedReadingShowHorizontalBars = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingShowHorizontalBars) }
-        val speedReadingHorizontalBarsThickness = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(mainState.value.speedReadingHorizontalBarsThickness) }
-        val speedReadingHorizontalBarsLength = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(mainState.value.speedReadingHorizontalBarsLength) }
-        val speedReadingHorizontalBarsDistance = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(mainState.value.speedReadingHorizontalBarsDistance) }
-        val speedReadingHorizontalBarsColor = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.graphics.Color(mainState.value.speedReadingHorizontalBarsColor.toInt())) }
-        val speedReadingHorizontalBarsOpacity = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(mainState.value.speedReadingHorizontalBarsOpacity) }
-
-        val coroutineScope = rememberCoroutineScope()
-        val localFocalPointPosition = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(mainState.value.speedReadingFocalPointPosition) }
-        val focalPointDebounceJob = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<kotlinx.coroutines.Job?>(null) }
-
-        LaunchedEffect(mainState.value.speedReadingFocalPointPosition) {
-            localFocalPointPosition.floatValue = mainState.value.speedReadingFocalPointPosition
+        // Read settings directly from mainState so opening Speed Reader never triggers
+        // 24 redundant DataStore writes on startup.
+        val currentMainState = mainState.value
+        val wpm = currentMainState.speedReadingWpm
+        val accentColor = remember(currentMainState.speedReadingAccentColor) {
+            Color(currentMainState.speedReadingAccentColor.toInt())
+        }
+        val horizontalBarsColor = remember(currentMainState.speedReadingHorizontalBarsColor) {
+            val colorValue = currentMainState.speedReadingHorizontalBarsColor.toInt()
+            if (colorValue == 0) Color(0xFF424242) else Color(colorValue)
         }
 
-        LaunchedEffect(localFocalPointPosition.floatValue) {
-            focalPointDebounceJob.value?.cancel()
-            focalPointDebounceJob.value = coroutineScope.launch {
-                delay(300)
-                mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingFocalPointPosition(localFocalPointPosition.floatValue))
-            }
+        // Local debounced slider state only for focal point position
+        val coroutineScope = rememberCoroutineScope()
+        val localFocalPointPosition = remember { mutableFloatStateOf(currentMainState.speedReadingFocalPointPosition) }
+        val focalPointDebounceJob = remember { mutableStateOf<Job?>(null) }
+
+        LaunchedEffect(currentMainState.speedReadingFocalPointPosition) {
+            localFocalPointPosition.floatValue = currentMainState.speedReadingFocalPointPosition
         }
 
         val localOnFocalPointPositionChange = { newValue: Float ->
             localFocalPointPosition.floatValue = newValue
+            focalPointDebounceJob.value?.cancel()
+            focalPointDebounceJob.value = coroutineScope.launch {
+                delay(300)
+                mainModel.onEvent(MainEvent.OnChangeSpeedReadingFocalPointPosition(newValue))
+            }
         }
-        val speedReadingOsdHeight = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(mainState.value.speedReadingOsdHeight) }
-        val speedReadingOsdSeparation = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(mainState.value.speedReadingOsdSeparation) }
-        val speedReadingAutoHideOsd = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingAutoHideOsd) }
-        val speedReadingCenterWord = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingCenterWord) }
-        val speedReadingFocusIndicators = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingFocusIndicators) }
-        val speedReadingCustomFontEnabled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingCustomFontEnabled) }
-        val speedReadingSelectedFontFamily = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(mainState.value.speedReadingSelectedFontFamily) }
 
         // Settings visibility state
-        val speedReadingSettingsVisible = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-  
+        val speedReadingSettingsVisible = remember { mutableStateOf(false) }
+
         // Handle cleanup when exiting speed reader
         val onExitWithSystemBars = remember {
             {
-                // Navigate without manually showing system bars
-                // SpeedReadingScaffold will show them when isPlaying becomes false
                 navigator.pop()
             }
         }
-  
-        androidx.compose.runtime.DisposableEffect(Unit) {
+
+        DisposableEffect(Unit) {
             onDispose {
                 speedReaderModel.onLeave()
                 LibraryScreen.silentRefreshChannel.trySend(Unit)
                 HistoryScreen.refreshListChannel.trySend(0)
                 val window = activity.window
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val insetsController = WindowCompat.getInsetsController(window, view)
                 insetsController.show(WindowInsetsCompat.Type.systemBars())
             }
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingManualSentencePauseEnabled) {
-            speedReadingManualSentencePauseEnabled.value = mainState.value.speedReadingManualSentencePauseEnabled
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingSentencePauseDuration) {
-            speedReadingSentencePauseDuration.intValue = mainState.value.speedReadingSentencePauseDuration
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingOsdEnabled) {
-            speedReadingOsdEnabled.value = mainState.value.speedReadingOsdEnabled
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingWordSize) {
-            speedReadingWordSize.intValue = mainState.value.speedReadingWordSize
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingAccentCharacterEnabled) {
-            speedReadingAccentCharacterEnabled.value = mainState.value.speedReadingAccentCharacterEnabled
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingAccentColor) {
-            speedReadingAccentColor.value = androidx.compose.ui.graphics.Color(mainState.value.speedReadingAccentColor.toInt())
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingAccentOpacity) {
-            speedReadingAccentOpacity.floatValue = mainState.value.speedReadingAccentOpacity
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingShowVerticalIndicators) {
-            speedReadingShowVerticalIndicators.value = mainState.value.speedReadingShowVerticalIndicators
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingVerticalIndicatorsSize) {
-            speedReadingVerticalIndicatorsSize.intValue = mainState.value.speedReadingVerticalIndicatorsSize
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingVerticalIndicatorType) {
-            speedReadingVerticalIndicatorType.value = mainState.value.speedReadingVerticalIndicatorType
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingShowHorizontalBars) {
-            speedReadingShowHorizontalBars.value = mainState.value.speedReadingShowHorizontalBars
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingHorizontalBarsThickness) {
-            speedReadingHorizontalBarsThickness.intValue = mainState.value.speedReadingHorizontalBarsThickness
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingHorizontalBarsLength) {
-            speedReadingHorizontalBarsLength.floatValue = mainState.value.speedReadingHorizontalBarsLength
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingHorizontalBarsDistance) {
-            speedReadingHorizontalBarsDistance.intValue = mainState.value.speedReadingHorizontalBarsDistance
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingHorizontalBarsColor) {
-            val colorValue = mainState.value.speedReadingHorizontalBarsColor.toInt()
-            speedReadingHorizontalBarsColor.value = if (colorValue == 0) androidx.compose.ui.graphics.Color(0xFF424242) else androidx.compose.ui.graphics.Color(colorValue)
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingHorizontalBarsOpacity) {
-            speedReadingHorizontalBarsOpacity.floatValue = mainState.value.speedReadingHorizontalBarsOpacity
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingOsdHeight) {
-            speedReadingOsdHeight.floatValue = mainState.value.speedReadingOsdHeight
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingOsdSeparation) {
-            speedReadingOsdSeparation.floatValue = mainState.value.speedReadingOsdSeparation
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingAutoHideOsd) {
-            speedReadingAutoHideOsd.value = mainState.value.speedReadingAutoHideOsd
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingFocusIndicators) {
-            speedReadingFocusIndicators.value = mainState.value.speedReadingFocusIndicators
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingCenterWord) {
-            speedReadingCenterWord.value = mainState.value.speedReadingCenterWord
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingCustomFontEnabled) {
-            speedReadingCustomFontEnabled.value = mainState.value.speedReadingCustomFontEnabled
-        }
-        androidx.compose.runtime.LaunchedEffect(mainState.value.speedReadingSelectedFontFamily) {
-            speedReadingSelectedFontFamily.value = mainState.value.speedReadingSelectedFontFamily
-        }
-
-        // Persist settings changes
-        androidx.compose.runtime.LaunchedEffect(wpm.intValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingWpm(wpm.intValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingManualSentencePauseEnabled.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingManualSentencePauseEnabled(speedReadingManualSentencePauseEnabled.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingSentencePauseDuration.intValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingSentencePauseDuration(speedReadingSentencePauseDuration.intValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingOsdEnabled.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingOsdEnabled(speedReadingOsdEnabled.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingWordSize.intValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingWordSize(speedReadingWordSize.intValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingAccentCharacterEnabled.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingAccentCharacterEnabled(speedReadingAccentCharacterEnabled.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingAccentColor.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingAccentColor(speedReadingAccentColor.value.value.toLong()))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingAccentOpacity.floatValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingAccentOpacity(speedReadingAccentOpacity.floatValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingShowVerticalIndicators.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingShowVerticalIndicators(speedReadingShowVerticalIndicators.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingVerticalIndicatorsSize.intValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingVerticalIndicatorsSize(speedReadingVerticalIndicatorsSize.intValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingVerticalIndicatorType.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingVerticalIndicatorType(speedReadingVerticalIndicatorType.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingShowHorizontalBars.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingShowHorizontalBars(speedReadingShowHorizontalBars.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingHorizontalBarsThickness.intValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingHorizontalBarsThickness(speedReadingHorizontalBarsThickness.intValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingHorizontalBarsLength.floatValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingHorizontalBarsLength(speedReadingHorizontalBarsLength.floatValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingHorizontalBarsDistance.intValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingHorizontalBarsDistance(speedReadingHorizontalBarsDistance.intValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingHorizontalBarsColor.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingHorizontalBarsColor(speedReadingHorizontalBarsColor.value.value.toLong()))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingHorizontalBarsOpacity.floatValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingHorizontalBarsOpacity(speedReadingHorizontalBarsOpacity.floatValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingOsdHeight.floatValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingOsdHeight(speedReadingOsdHeight.floatValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingOsdSeparation.floatValue) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingOsdSeparation(speedReadingOsdSeparation.floatValue))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingAutoHideOsd.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingAutoHideOsd(speedReadingAutoHideOsd.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingCenterWord.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingCenterWord(speedReadingCenterWord.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingFocusIndicators.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingFocusIndicators(speedReadingFocusIndicators.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingCustomFontEnabled.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingCustomFontEnabled(speedReadingCustomFontEnabled.value))
-        }
-        androidx.compose.runtime.LaunchedEffect(speedReadingSelectedFontFamily.value) {
-            mainModel.onEvent(us.blindmint.codex.ui.main.MainEvent.OnChangeSpeedReadingSelectedFontFamily(speedReadingSelectedFontFamily.value))
         }
 
         // Load the book for speed reading
@@ -337,13 +178,13 @@ data class SpeedReadingScreen(
         }
 
         val speedReaderFontFamily = remember(
-            speedReadingCustomFontEnabled.value,
-            speedReadingSelectedFontFamily.value,
-            mainState.value.customFonts
+            currentMainState.speedReadingCustomFontEnabled,
+            currentMainState.speedReadingSelectedFontFamily,
+            currentMainState.customFonts
         ) {
-            if (speedReadingCustomFontEnabled.value && speedReadingSelectedFontFamily.value.startsWith("custom_")) {
-                val customFontName = speedReadingSelectedFontFamily.value.removePrefix("custom_")
-                val customFont = mainState.value.customFonts.find { it.name == customFontName }
+            if (currentMainState.speedReadingCustomFontEnabled && currentMainState.speedReadingSelectedFontFamily.startsWith("custom_")) {
+                val customFontName = currentMainState.speedReadingSelectedFontFamily.removePrefix("custom_")
+                val customFont = currentMainState.customFonts.find { it.name == customFontName }
                 customFont?.let {
                     try {
                         FontWithName(
@@ -358,7 +199,7 @@ data class SpeedReadingScreen(
             } else {
                 us.blindmint.codex.presentation.core.constants.provideFonts().run {
                     find {
-                        it.id == speedReadingSelectedFontFamily.value
+                        it.id == currentMainState.speedReadingSelectedFontFamily
                     } ?: get(0)
                 }
             }
@@ -381,54 +222,58 @@ data class SpeedReadingScreen(
             backgroundColor = backgroundColor.value,
             fontColor = fontColor.value,
             isLoading = !isReadyForDisplay,
-            accentCharacterEnabled = speedReadingAccentCharacterEnabled.value,
-            accentColor = speedReadingAccentColor.value,
+            accentCharacterEnabled = currentMainState.speedReadingAccentCharacterEnabled,
+            accentColor = accentColor,
             fontFamily = speedReaderFontFamily.font,
-            sentencePauseMs = if (speedReadingManualSentencePauseEnabled.value) {
-                speedReadingSentencePauseDuration.intValue
+            sentencePauseMs = if (currentMainState.speedReadingManualSentencePauseEnabled) {
+                currentMainState.speedReadingSentencePauseDuration
             } else {
                 // Automatic pause calculation based on WPM
                 val baseWpm = 300f
                 val basePause = 350f
                 val minPause = 50f
-                (basePause * (baseWpm / wpm.intValue) + minPause).toInt().coerceIn(50, 1000)
+                (basePause * (baseWpm / wpm.coerceAtLeast(1)) + minPause).toInt().coerceIn(50, 1000)
             },
-            wordSize = speedReadingWordSize.intValue,
-            accentOpacity = speedReadingAccentOpacity.floatValue,
-            horizontalBarsColor = speedReadingHorizontalBarsColor.value,
-            horizontalBarsOpacity = speedReadingHorizontalBarsOpacity.floatValue,
-             focalPointPosition = screenAwareFocalPointPosition,
-             osdHeight = speedReadingOsdHeight.floatValue,
-             osdSeparation = speedReadingOsdSeparation.floatValue,
-             errorMessage = errorMessage,
-             autoHideOsd = speedReadingAutoHideOsd.value,
-             centerWord = speedReadingCenterWord.value,
-             focusIndicators = speedReadingFocusIndicators.value,
-             progress = bookProgress,
+            wordSize = currentMainState.speedReadingWordSize,
+            accentOpacity = currentMainState.speedReadingAccentOpacity,
+            horizontalBarsColor = horizontalBarsColor,
+            horizontalBarsOpacity = currentMainState.speedReadingHorizontalBarsOpacity,
+            focalPointPosition = screenAwareFocalPointPosition,
+            osdHeight = currentMainState.speedReadingOsdHeight,
+            osdSeparation = currentMainState.speedReadingOsdSeparation,
+            errorMessage = errorMessage,
+            autoHideOsd = currentMainState.speedReadingAutoHideOsd,
+            centerWord = currentMainState.speedReadingCenterWord,
+            focusIndicators = currentMainState.speedReadingFocusIndicators,
+            progress = bookProgress,
             bottomBarPadding = bottomBarPadding,
             showWpmIndicator = true,
-            wpm = wpm.intValue,
-            onWpmChange = { wpm.intValue = it },
-            osdEnabled = speedReadingOsdEnabled.value,
+            wpm = wpm,
+            onWpmChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingWpm(it)) },
+            osdEnabled = currentMainState.speedReadingOsdEnabled,
             onExitSpeedReading = onExitWithSystemBars,
             onShowSpeedReadingSettings = {
                 speedReadingSettingsVisible.value = true
             },
-            onNavigateWord = { direction ->
+            onNavigateWord = { _ ->
                 // Speed reading handles word navigation internally
             },
             onWordPicked = { newWordIndex ->
-                speedReaderModel.updateProgress(0f, newWordIndex)
+                val computedProgress = if (totalWords > 0) {
+                    (newWordIndex.toFloat() / totalWords).coerceIn(0f, 1f)
+                } else 0f
+                speedReaderModel.updateProgress(computedProgress, newWordIndex)
             },
             onChangeProgress = { progress, wordIndex ->
                 speedReaderModel.updateProgress(progress, wordIndex)
             },
-             onSaveProgress = { progress, wordIndex ->
-                  speedReaderModel.updateProgress(progress, wordIndex)
-             },
-             onPlayPause = {},
-             isReadyForDisplay = isReadyForDisplay
-          )
+            onSaveProgress = { progress, wordIndex ->
+                speedReaderModel.updateProgress(progress, wordIndex)
+            },
+            onPlayPause = {},
+            keepScreenOn = currentMainState.speedReadingKeepScreenOn,
+            isReadyForDisplay = isReadyForDisplay
+        )
         }
 
         // Speed reading settings bottom sheet
@@ -437,56 +282,64 @@ data class SpeedReadingScreen(
             onDismiss = {
                 speedReadingSettingsVisible.value = false
             },
-            wpm = wpm.intValue,
-            onWpmChange = { wpm.intValue = it },
-            manualSentencePauseEnabled = speedReadingManualSentencePauseEnabled.value,
-            onManualSentencePauseEnabledChange = { speedReadingManualSentencePauseEnabled.value = it },
-            sentencePauseDuration = speedReadingSentencePauseDuration.intValue,
-            onSentencePauseDurationChange = { speedReadingSentencePauseDuration.intValue = it },
-            osdEnabled = speedReadingOsdEnabled.value,
-            onOsdEnabledChange = { speedReadingOsdEnabled.value = it },
-            wordSize = speedReadingWordSize.intValue,
-            onWordSizeChange = { speedReadingWordSize.intValue = it },
-            accentCharacterEnabled = speedReadingAccentCharacterEnabled.value,
-            onAccentCharacterEnabledChange = { speedReadingAccentCharacterEnabled.value = it },
-            accentColor = speedReadingAccentColor.value,
-            onAccentColorChange = { speedReadingAccentColor.value = it },
-            accentOpacity = speedReadingAccentOpacity.floatValue,
-            onAccentOpacityChange = { speedReadingAccentOpacity.floatValue = it },
-            showVerticalIndicators = speedReadingShowVerticalIndicators.value,
-            onShowVerticalIndicatorsChange = { speedReadingShowVerticalIndicators.value = it },
-            verticalIndicatorsSize = speedReadingVerticalIndicatorsSize.intValue,
-            onVerticalIndicatorsSizeChange = { speedReadingVerticalIndicatorsSize.intValue = it },
-            showHorizontalBars = speedReadingShowHorizontalBars.value,
-            onShowHorizontalBarsChange = { speedReadingShowHorizontalBars.value = it },
-            horizontalBarsThickness = speedReadingHorizontalBarsThickness.intValue,
-            onHorizontalBarsThicknessChange = { speedReadingHorizontalBarsThickness.intValue = it },
-            horizontalBarsLength = speedReadingHorizontalBarsLength.floatValue,
-            onHorizontalBarsLengthChange = { speedReadingHorizontalBarsLength.floatValue = it },
-            horizontalBarsDistance = speedReadingHorizontalBarsDistance.intValue,
-            onHorizontalBarsDistanceChange = { speedReadingHorizontalBarsDistance.intValue = it },
-            horizontalBarsColor = speedReadingHorizontalBarsColor.value,
-            onHorizontalBarsColorChange = { speedReadingHorizontalBarsColor.value = it },
-            horizontalBarsOpacity = speedReadingHorizontalBarsOpacity.floatValue,
-            onHorizontalBarsOpacityChange = { speedReadingHorizontalBarsOpacity.floatValue = it },
+            wpm = wpm,
+            onWpmChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingWpm(it)) },
+            manualSentencePauseEnabled = currentMainState.speedReadingManualSentencePauseEnabled,
+            onManualSentencePauseEnabledChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingManualSentencePauseEnabled(it)) },
+            sentencePauseDuration = currentMainState.speedReadingSentencePauseDuration,
+            onSentencePauseDurationChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingSentencePauseDuration(it)) },
+            osdEnabled = currentMainState.speedReadingOsdEnabled,
+            onOsdEnabledChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingOsdEnabled(it)) },
+            wordSize = currentMainState.speedReadingWordSize,
+            onWordSizeChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingWordSize(it)) },
+            accentCharacterEnabled = currentMainState.speedReadingAccentCharacterEnabled,
+            onAccentCharacterEnabledChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingAccentCharacterEnabled(it)) },
+            accentColor = accentColor,
+            onAccentColorChange = {
+                mainModel.onEvent(MainEvent.OnChangeSpeedReadingAccentColor(it.toArgb().toLong() and 0xFFFFFFFFL))
+            },
+            accentOpacity = currentMainState.speedReadingAccentOpacity,
+            onAccentOpacityChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingAccentOpacity(it)) },
+            showVerticalIndicators = currentMainState.speedReadingShowVerticalIndicators,
+            onShowVerticalIndicatorsChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingShowVerticalIndicators(it)) },
+            verticalIndicatorsSize = currentMainState.speedReadingVerticalIndicatorsSize,
+            onVerticalIndicatorsSizeChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingVerticalIndicatorsSize(it)) },
+            showHorizontalBars = currentMainState.speedReadingShowHorizontalBars,
+            onShowHorizontalBarsChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingShowHorizontalBars(it)) },
+            horizontalBarsThickness = currentMainState.speedReadingHorizontalBarsThickness,
+            onHorizontalBarsThicknessChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingHorizontalBarsThickness(it)) },
+            horizontalBarsLength = currentMainState.speedReadingHorizontalBarsLength,
+            onHorizontalBarsLengthChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingHorizontalBarsLength(it)) },
+            horizontalBarsDistance = currentMainState.speedReadingHorizontalBarsDistance,
+            onHorizontalBarsDistanceChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingHorizontalBarsDistance(it)) },
+            horizontalBarsColor = horizontalBarsColor,
+            onHorizontalBarsColorChange = {
+                mainModel.onEvent(MainEvent.OnChangeSpeedReadingHorizontalBarsColor(it.toArgb().toLong() and 0xFFFFFFFFL))
+            },
+            horizontalBarsOpacity = currentMainState.speedReadingHorizontalBarsOpacity,
+            onHorizontalBarsOpacityChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingHorizontalBarsOpacity(it)) },
             focalPointPosition = screenAwareFocalPointPosition,
             onFocalPointPositionChange = localOnFocalPointPositionChange,
-            osdHeight = speedReadingOsdHeight.floatValue,
-            onOsdHeightChange = { speedReadingOsdHeight.floatValue = it },
-            osdSeparation = speedReadingOsdSeparation.floatValue,
-            onOsdSeparationChange = { speedReadingOsdSeparation.floatValue = it },
-            autoHideOsd = speedReadingAutoHideOsd.value,
-            onAutoHideOsdChange = { speedReadingAutoHideOsd.value = it },
-            centerWord = speedReadingCenterWord.value,
-            onCenterWordChange = { speedReadingCenterWord.value = it },
-            focusIndicators = speedReadingFocusIndicators.value,
-            onFocusIndicatorsChange = { speedReadingFocusIndicators.value = it },
-            verticalIndicatorType = SpeedReadingVerticalIndicatorType.valueOf(speedReadingVerticalIndicatorType.value),
-            onVerticalIndicatorTypeChange = { speedReadingVerticalIndicatorType.value = it.name },
-            customFontEnabled = speedReadingCustomFontEnabled.value,
-            onCustomFontEnabledChange = { speedReadingCustomFontEnabled.value = it },
-            selectedFontFamily = speedReadingSelectedFontFamily.value,
-            onFontFamilyChange = { speedReadingSelectedFontFamily.value = it }
+            osdHeight = currentMainState.speedReadingOsdHeight,
+            onOsdHeightChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingOsdHeight(it)) },
+            osdSeparation = currentMainState.speedReadingOsdSeparation,
+            onOsdSeparationChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingOsdSeparation(it)) },
+            autoHideOsd = currentMainState.speedReadingAutoHideOsd,
+            onAutoHideOsdChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingAutoHideOsd(it)) },
+            centerWord = currentMainState.speedReadingCenterWord,
+            onCenterWordChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingCenterWord(it)) },
+            focusIndicators = currentMainState.speedReadingFocusIndicators,
+            onFocusIndicatorsChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingFocusIndicators(it)) },
+            verticalIndicatorType = runCatching {
+                SpeedReadingVerticalIndicatorType.valueOf(currentMainState.speedReadingVerticalIndicatorType)
+            }.getOrDefault(SpeedReadingVerticalIndicatorType.LINE),
+            onVerticalIndicatorTypeChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingVerticalIndicatorType(it.name)) },
+            customFontEnabled = currentMainState.speedReadingCustomFontEnabled,
+            onCustomFontEnabledChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingCustomFontEnabled(it)) },
+            selectedFontFamily = currentMainState.speedReadingSelectedFontFamily,
+            onFontFamilyChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingSelectedFontFamily(it)) },
+            keepScreenOn = currentMainState.speedReadingKeepScreenOn,
+            onKeepScreenOnChange = { mainModel.onEvent(MainEvent.OnChangeSpeedReadingKeepScreenOn(it)) }
         )
     }
 }
