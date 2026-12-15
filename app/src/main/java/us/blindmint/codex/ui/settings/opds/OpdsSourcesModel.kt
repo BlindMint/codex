@@ -320,18 +320,15 @@ class OpdsSourcesModel @Inject constructor(
         val hasProtocol = cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")
 
         if (hasProtocol) {
-            // Has protocol, try with /opds first, then original
+            // Respect user's explicit scheme; try /opds first, then original
             if (!cleanUrl.endsWith("/opds")) {
                 variations.add("$cleanUrl/opds")
             }
             variations.add(cleanUrl)
         } else {
-            // No protocol, try both http and https, with /opds first
-            // Prioritize https
+            // Never silently downgrade schemeless URLs to cleartext http:// (prevents leaking credentials)
             variations.add("https://$cleanUrl/opds")
             variations.add("https://$cleanUrl")
-            variations.add("http://$cleanUrl/opds")
-            variations.add("http://$cleanUrl")
         }
 
         return variations.distinct() // Remove duplicates in case original already had /opds

@@ -4,38 +4,77 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
-@file:Suppress("DEPRECATION") // SimpleXmlConverterFactory is deprecated but still required for OPDS v1 XML parsing
-
 package us.blindmint.codex.data.repository
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
-import retrofit2.Retrofit
-import retrofit2.converter.simplexml.SimpleXmlConverterFactory
-import us.blindmint.codex.data.remote.OpdsApiService
+import okhttp3.Request
+import org.simpleframework.xml.core.Persister
 import us.blindmint.codex.data.remote.dto.OpdsFeedDto
 import us.blindmint.codex.data.remote.dto.opds2.Opds2FeedDto
 import us.blindmint.codex.data.remote.dto.opds2.Opds2PublicationDto
 import us.blindmint.codex.domain.opds.OpdsEntry
 import us.blindmint.codex.domain.opds.OpdsFeed
 import us.blindmint.codex.domain.opds.OpdsLink
+import us.blindmint.codex.domain.opds.OpdsUrlUtils
 import us.blindmint.codex.domain.repository.OpdsRepository
-import java.util.Base64
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import javax.inject.Singleton
 
+private const val TAG = "OpdsRepository"
+
+@Singleton
 class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
 
-    private val retrofit: Retrofit = Retrofit.Builder()
-        .baseUrl("http://placeholder.com/") // Not used since @Url
-        .addConverterFactory(SimpleXmlConverterFactory.create())
-        .client(createOkHttpClient())
-        .build()
+    private data class OpdsAuthTag(
+        val allowedOriginUrl: String,
+        val credentialsHeader: String
+    )
 
-    private val apiService: OpdsApiService = retrofit.create(OpdsApiService::class.java)
+    // Single shared OkHttpClient reusing connection pool & TLS sessions.
+    // Auth is attached in a network interceptor ONLY when the actual wire hop matches
+    // the configured OPDS source origin (no third-party leak, no HTTPS -> HTTP downgrade).
+    // Never enables HttpLoggingInterceptor.Level.BODY in production builds.
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header("Accept-Charset", "utf-8")
+                .header(
+                    "Accept",
+                    "application/atom+xml, application/opds+json, application/xml, text/xml, */*"
+                )
+                .build()
+            chain.proceed(request)
+        }
+        .addNetworkInterceptor { chain ->
+            val original = chain.request()
+            val authTag = original.tag(OpdsAuthTag::class.java)
+            val wireUrl = original.url.toString()
+            val request = if (authTag != null &&
+                OpdsUrlUtils.shouldSendCredentials(wireUrl, authTag.allowedOriginUrl)
+            ) {
+                original.newBuilder()
+                    .header("Authorization", authTag.credentialsHeader)
+                    .build()
+            } else {
+                original.newBuilder()
+                    .removeHeader("Authorization")
+                    .build()
+            }
+            chain.proceed(request)
+        }
+        .build()
 
     // JSON parser configured to be lenient for various OPDS v2 implementations
     private val json = Json {
@@ -44,199 +83,220 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
         coerceInputValues = true
     }
 
+    // SimpleXML serializer for OPDS v1 XML/Atom feeds (parses fetched body in-place without re-fetching)
+    private val xmlPersister = Persister()
+
+    private fun buildRequest(
+        url: String,
+        username: String?,
+        password: String?,
+        authOriginUrl: String = url
+    ): Request {
+        val builder = Request.Builder().url(encodeUrl(url))
+        if (!username.isNullOrBlank() && !password.isNullOrBlank()) {
+            builder.tag(
+                OpdsAuthTag::class.java,
+                OpdsAuthTag(
+                    allowedOriginUrl = authOriginUrl,
+                    credentialsHeader = Credentials.basic(username, password)
+                )
+            )
+        }
+        return builder.build()
+    }
+
     /**
-     * Fetches an OPDS feed, automatically detecting whether it's v1 (XML) or v2 (JSON).
+     * Fetches an OPDS feed in a single network request, automatically detecting v1 (XML) or v2 (JSON).
      */
     override suspend fun fetchFeed(url: String, username: String?, password: String?): OpdsFeed {
         return withContext(Dispatchers.IO) {
-            android.util.Log.d("OPDS_DEBUG", "Fetching OPDS feed from URL: $url")
+            val request = buildRequest(url, username, password, authOriginUrl = url)
 
-            val client = createOkHttpClient(username, password)
-            val request = okhttp3.Request.Builder()
-                .url(encodeUrl(url))
-                .build()
-
-            val response = client.newCall(request).execute()
-            android.util.Log.d("OPDS_DEBUG", "HTTP Response: ${response.code} ${response.message}")
-            android.util.Log.d("OPDS_DEBUG", "Content-Type: ${response.header("Content-Type")}")
-
-            if (!response.isSuccessful) {
-                throw Exception("Failed to fetch feed: HTTP ${response.code} ${response.message}")
-            }
-
-            val contentType = response.header("Content-Type") ?: ""
-            val body = response.body?.string() ?: throw Exception("Empty response body")
-
-            // Log first 500 chars of response for debugging
-            val preview = body.take(500).replace("\n", " ").replace("\r", " ")
-            android.util.Log.d("OPDS_DEBUG", "Response preview: $preview${if (body.length > 500) "..." else ""}")
-
-            // Detect feed format based on content-type or content inspection
-            when {
-                isOpdsV2ContentType(contentType) || isOpdsV2Content(body) -> {
-                    android.util.Log.d("OPDS_DEBUG", "Detected OPDS v2 format")
-                    parseOpdsV2(body)
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw Exception("Failed to fetch feed: HTTP ${response.code} ${response.message}")
                 }
-                else -> {
-                    android.util.Log.d("OPDS_DEBUG", "Detected OPDS v1 format (default)")
-                    // Default to OPDS v1 (XML/Atom)
-                    parseOpdsV1(url, username, password)
+
+                val contentType = response.header("Content-Type") ?: ""
+                val finalUrl = response.request.url.toString()
+                val body = response.body?.string() ?: throw Exception("Empty response body")
+
+                when {
+                    isOpdsV2ContentType(contentType) || isOpdsV2Content(body) -> {
+                        parseOpdsV2(body, sourceUrl = finalUrl)
+                    }
+                    else -> {
+                        parseOpdsV1(body, sourceUrl = finalUrl)
+                    }
                 }
             }
         }
     }
 
-    /**
-     * Checks if the content-type indicates OPDS v2 (JSON).
-     */
     private fun isOpdsV2ContentType(contentType: String): Boolean {
-        return contentType.contains("application/opds+json") ||
-               contentType.contains("application/json")
+        return contentType.contains("application/opds+json", ignoreCase = true) ||
+            contentType.contains("application/json", ignoreCase = true)
     }
 
-    /**
-     * Checks if the content appears to be JSON (starts with { or [).
-     */
     private fun isOpdsV2Content(content: String): Boolean {
         val trimmed = content.trim()
         return trimmed.startsWith("{") || trimmed.startsWith("[")
     }
 
-    /**
-     * Parses an OPDS v1 (XML/Atom) feed using Retrofit with SimpleXml.
-     */
-    private suspend fun parseOpdsV1(url: String, username: String?, password: String?): OpdsFeed {
-        android.util.Log.d("OPDS_DEBUG", "Parsing OPDS v1 XML feed")
-        try {
-            val client = createOkHttpClient(username, password)
-            val retrofitWithAuth = retrofit.newBuilder().client(client).build()
-            val service = retrofitWithAuth.create(OpdsApiService::class.java)
-            val dto = service.getFeed(url)
-            android.util.Log.d("OPDS_DEBUG", "Successfully parsed OPDS v1 feed with ${dto.entries?.size ?: 0} entries")
-            return mapV1ToDomain(dto)
-        } catch (e: Exception) {
-            android.util.Log.e("OPDS_DEBUG", "Failed to parse OPDS v1 feed", e)
-            throw e
-        }
+    private fun parseOpdsV1(xmlContent: String, sourceUrl: String): OpdsFeed {
+        val dto = xmlPersister.read(OpdsFeedDto::class.java, xmlContent, false)
+        return mapV1ToDomain(dto, sourceUrl)
     }
 
-    /**
-     * Parses an OPDS v2 (JSON) feed.
-     */
-    private fun parseOpdsV2(jsonContent: String): OpdsFeed {
+    private fun parseOpdsV2(jsonContent: String, sourceUrl: String): OpdsFeed {
         val feedDto = json.decodeFromString<Opds2FeedDto>(jsonContent)
-        return mapV2ToDomain(feedDto)
+        return mapV2ToDomain(feedDto, sourceUrl)
     }
 
     override suspend fun loadMore(url: String, username: String?, password: String?): OpdsFeed {
         return fetchFeed(url, username, password)
     }
 
-    override suspend fun search(feed: OpdsFeed, query: String, username: String?, password: String?): OpdsFeed {
-        // Find OpenSearch link
+    override suspend fun search(
+        feed: OpdsFeed,
+        query: String,
+        username: String?,
+        password: String?
+    ): OpdsFeed {
+        val baseUrl = feed.sourceUrl
+            ?: feed.links.firstOrNull { it.rel == "self" }?.href
+            ?: feed.links.firstOrNull()?.href
+            ?: throw Exception("No search base URL available")
+
         val openSearchLink = feed.links.firstOrNull { link ->
             link.rel == "search" || link.rel == "opensearchdescription"
         }
 
-        if (openSearchLink != null) {
-            // Use OpenSearch URL template
-            val searchUrl = openSearchLink.href.replace("{searchTerms}", query)
-            val client = createOkHttpClient(username, password)
-            val retrofitWithAuth = retrofit.newBuilder().client(client).build()
-            val service = retrofitWithAuth.create(OpdsApiService::class.java)
-            val dto = service.getFeed(searchUrl)
-            return mapV1ToDomain(dto)
+        val searchUrl = if (openSearchLink != null) {
+            OpdsUrlUtils.buildSearchUrl(baseUrl, openSearchLink.href, query)
         } else {
-            // Fallback to basic search if no OpenSearch link
-            val baseUrl = feed.links.firstOrNull { it.rel == "self" }?.href ?: feed.links.firstOrNull()?.href
-            if (baseUrl != null) {
-                val client = createOkHttpClient(username, password)
-                val retrofitWithAuth = retrofit.newBuilder().client(client).build()
-                val service = retrofitWithAuth.create(OpdsApiService::class.java)
-                val dto = service.searchFeed(baseUrl, query)
-                return mapV1ToDomain(dto)
-            } else {
-                throw Exception("No search URL available")
+            OpdsUrlUtils.buildSearchUrl(baseUrl, baseUrl, query)
+        }
+
+        // Only send credentials if the resolved search URL stays on the feed's origin
+        val allowAuth = OpdsUrlUtils.shouldSendCredentials(searchUrl, baseUrl)
+        return fetchFeed(
+            url = searchUrl,
+            username = if (allowAuth) username else null,
+            password = if (allowAuth) password else null
+        )
+    }
+
+    override suspend fun downloadBookToFile(
+        url: String,
+        destinationFile: File,
+        username: String?,
+        password: String?,
+        onProgress: ((Float) -> Unit)?,
+        authOriginUrl: String
+    ): String? {
+        return withContext(Dispatchers.IO) {
+            try {
+                val request = buildRequest(url, username, password, authOriginUrl = authOriginUrl)
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw Exception("Download failed: HTTP ${response.code} ${response.message}")
+                    }
+
+                    val body = response.body ?: throw Exception("Empty response body")
+                    val contentLength = body.contentLength()
+                    val buffer = ByteArray(8192)
+                    var bytesRead = 0L
+
+                    destinationFile.parentFile?.mkdirs()
+                    body.byteStream().use { input ->
+                        FileOutputStream(destinationFile).use { output ->
+                            while (true) {
+                                ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                bytesRead += read
+                                if (contentLength > 0 && onProgress != null) {
+                                    onProgress((bytesRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f))
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    extractFilenameFromContentDisposition(response.header("content-disposition"))
+                }
+            } catch (e: Exception) {
+                destinationFile.delete()
+                throw mapNetworkException(e)
             }
         }
     }
 
-    override suspend fun downloadBook(url: String, username: String?, password: String?, onProgress: ((Float) -> Unit)?): Pair<ByteArray, String?> {
-        android.util.Log.d("OPDS_DEBUG", "Downloading book from URL: $url")
+    override suspend fun downloadBook(
+        url: String,
+        username: String?,
+        password: String?,
+        onProgress: ((Float) -> Unit)?,
+        authOriginUrl: String
+    ): Pair<ByteArray, String?> {
         return withContext(Dispatchers.IO) {
             try {
-                val client = createOkHttpClient(username, password)
-                val request = okhttp3.Request.Builder().url(url).build()
-                android.util.Log.d("OPDS_DEBUG", "Making HTTP request to: $url")
-                val response = client.newCall(request).execute()
-                android.util.Log.d("OPDS_DEBUG", "HTTP Response: ${response.code} ${response.message}")
-                android.util.Log.d("OPDS_DEBUG", "Content-Type: ${response.header("Content-Type")}")
-                if (!response.isSuccessful) {
-                    throw Exception("Download failed: HTTP ${response.code} ${response.message}")
-                }
-
-                val body = response.body ?: throw Exception("Empty response body")
-                val contentLength = body.contentLength()
-                val buffer = okio.Buffer()
-
-                var bytesRead = 0L
-                val source = body.source()
-
-                while (true) {
-                    val read = source.read(buffer, 8192)
-                    if (read == -1L) break
-                    bytesRead += read
-
-                    if (contentLength > 0 && onProgress != null) {
-                        val progress = bytesRead.toFloat() / contentLength.toFloat()
-                        onProgress(progress)
+                val request = buildRequest(url, username, password, authOriginUrl = authOriginUrl)
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw Exception("Download failed: HTTP ${response.code} ${response.message}")
                     }
+
+                    val body = response.body ?: throw Exception("Empty response body")
+                    val contentLength = body.contentLength()
+                    val buffer = okio.Buffer()
+                    var bytesRead = 0L
+                    val source = body.source()
+
+                    while (true) {
+                        ensureActive()
+                        val read = source.read(buffer, 8192)
+                        if (read == -1L) break
+                        bytesRead += read
+                        if (contentLength > 0 && onProgress != null) {
+                            onProgress((bytesRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+
+                    val result = buffer.readByteArray()
+                    val filename = extractFilenameFromContentDisposition(response.header("content-disposition"))
+                    Pair(result, filename)
                 }
-
-                val result = buffer.readByteArray()
-                android.util.Log.d("OPDS_DEBUG", "Downloaded ${result.size} bytes")
-
-                // Extract filename from content-disposition header
-                val contentDisposition = response.header("content-disposition")
-                val filename = extractFilenameFromContentDisposition(contentDisposition)
-                android.util.Log.d("OPDS_DEBUG", "Suggested filename: $filename")
-
-                // Log first 200 chars of content for debugging (if it's text)
-                val contentType = response.header("Content-Type") ?: ""
-                if (contentType.contains("text") || contentType.contains("html") || result.size < 1000) {
-                    val preview = String(result.take(200).toByteArray(), Charsets.UTF_8)
-                    android.util.Log.d("OPDS_DEBUG", "Content preview: $preview")
-                }
-
-                Pair(result, filename)
             } catch (e: Exception) {
-                when (e) {
-                    is java.net.UnknownHostException -> throw Exception("Unknown host: ${e.message}")
-                    is java.net.SocketTimeoutException -> throw Exception("Connection timeout")
-                    is javax.net.ssl.SSLException -> throw Exception("SSL error: ${e.message}")
-                    is java.io.IOException -> throw Exception("Network error: ${e.message ?: "I/O error"}")
-                    else -> throw Exception("Download failed: ${e.message ?: "Unknown error"}")
-                }
+                throw mapNetworkException(e)
             }
+        }
+    }
+
+    private fun mapNetworkException(e: Exception): Exception {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        return when (e) {
+            is java.net.UnknownHostException -> Exception("Unknown host: ${e.message}", e)
+            is java.net.SocketTimeoutException -> Exception("Connection timeout", e)
+            is javax.net.ssl.SSLException -> Exception("SSL error: ${e.message}", e)
+            is java.io.IOException -> Exception("Network error: ${e.message ?: "I/O error"}", e)
+            else -> e
         }
     }
 
     private fun extractFilenameFromContentDisposition(contentDisposition: String?): String? {
         if (contentDisposition.isNullOrBlank()) return null
 
-        // Look for filename= or filename*= patterns
         val filenameRegex = Regex("filename[^;=\n]*=((['\"]).*?\\2|[^;\\n]*)")
         val match = filenameRegex.find(contentDisposition)
         return match?.groupValues?.get(1)?.trim()?.removeSurrounding("\"", "\"")?.removeSurrounding("'", "'")
     }
 
-    /**
-     * Encodes a URL properly, handling special characters while preserving the URL structure.
-     * This is important for URLs with non-ASCII characters or special characters in paths.
-     */
     private fun encodeUrl(url: String): String {
         return try {
-            val uri = java.net.URI(url)
+            val uri = java.net.URI(url.replace(" ", "%20"))
             java.net.URI(
                 uri.scheme,
                 uri.userInfo,
@@ -246,58 +306,29 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
                 uri.query,
                 uri.fragment
             ).toASCIIString()
-        } catch (e: Exception) {
-            // If encoding fails, return original URL
+        } catch (_: Exception) {
             url
         }
     }
 
-    private fun createOkHttpClient(username: String? = null, password: String? = null): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .addInterceptor(HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.BODY
-            })
-            // Add UTF-8 Accept-Charset header for proper character handling
-            .addInterceptor { chain ->
-                val request = chain.request().newBuilder()
-                    .header("Accept-Charset", "utf-8")
-                    .header("Accept", "application/atom+xml, application/opds+json, application/xml, text/xml, */*")
-                    .build()
-                chain.proceed(request)
-            }
-
-        if (username != null && password != null) {
-            val credentials = Credentials.basic(username, password)
-            builder.addInterceptor { chain ->
-                val request = chain.request().newBuilder()
-                    .header("Authorization", credentials)
-                    .build()
-                chain.proceed(request)
-            }
-        }
-
-        return builder.build()
-    }
-
     // ============ OPDS v1 (XML/Atom) Mapping ============
 
-    private fun mapV1ToDomain(dto: OpdsFeedDto): OpdsFeed {
+    private fun mapV1ToDomain(dto: OpdsFeedDto, sourceUrl: String): OpdsFeed {
         return OpdsFeed(
             title = dto.title,
             entries = dto.entries.map { mapV1EntryToDomain(it) },
-            links = dto.links.map { OpdsLink(it.href, it.rel, it.type, it.title) }
+            links = dto.links.map { OpdsLink(it.href, it.rel, it.type, it.title) },
+            sourceUrl = sourceUrl
         )
     }
 
     private fun mapV1EntryToDomain(dto: us.blindmint.codex.data.remote.dto.OpdsEntryDto): OpdsEntry {
-        // Join multiple authors with ", " separator
         val authorString = dto.authors
             .mapNotNull { it.name?.trim() }
             .filter { it.isNotBlank() }
             .joinToString(", ")
             .ifBlank { null }
 
-        // Use content as fallback for summary (some feeds use content instead of summary)
         val description = dto.summary ?: dto.content
 
         return OpdsEntry(
@@ -317,14 +348,11 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
 
     // ============ OPDS v2 (JSON) Mapping ============
 
-    private fun mapV2ToDomain(dto: Opds2FeedDto): OpdsFeed {
-        // Combine entries from publications, navigation, and groups
+    private fun mapV2ToDomain(dto: Opds2FeedDto, sourceUrl: String): OpdsFeed {
         val entries = mutableListOf<OpdsEntry>()
 
-        // Map publications (books)
         entries.addAll(dto.publications.map { mapV2PublicationToDomain(it) })
 
-        // Map navigation items as category entries
         entries.addAll(dto.navigation.map { nav ->
             OpdsEntry(
                 id = nav.href,
@@ -341,7 +369,6 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
             )
         })
 
-        // Map groups (nested collections of publications)
         dto.groups.forEach { group ->
             entries.addAll(group.publications.map { mapV2PublicationToDomain(it) })
             entries.addAll(group.navigation.map { nav ->
@@ -361,7 +388,6 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
             })
         }
 
-        // Map feed-level links
         val links = dto.links.map { link ->
             OpdsLink(link.href, link.rel, link.type, link.title)
         }
@@ -369,42 +395,34 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
         return OpdsFeed(
             title = dto.metadata?.title ?: "",
             entries = entries,
-            links = links
+            links = links,
+            sourceUrl = sourceUrl
         )
     }
 
     private fun mapV2PublicationToDomain(dto: Opds2PublicationDto): OpdsEntry {
         val metadata = dto.metadata
 
-        // Join multiple authors
         val authorString = metadata.author
             .map { it.name.trim() }
             .filter { it.isNotBlank() }
             .joinToString(", ")
             .ifBlank { null }
 
-        // Join multiple languages
         val language = metadata.language.firstOrNull()
-
-        // Get publisher name
         val publisher = metadata.publisher.firstOrNull()?.name
-
-        // Extract subjects/categories
         val categories = metadata.subject.map { it.name }
 
-        // Extract series information
         val series = metadata.belongsTo?.series?.firstOrNull()
         val seriesName = series?.name
         val seriesIndex = series?.position?.toInt()
 
-        // Build identifier list
         val identifiers = mutableListOf<String>()
         metadata.identifier?.let {
             if (it.startsWith("urn:")) identifiers.add(it)
             else identifiers.add("urn:uuid:$it")
         }
 
-        // Map links (acquisition, etc.)
         val links = dto.links.map { link ->
             OpdsLink(
                 href = link.href,
@@ -414,7 +432,6 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
             )
         }
 
-        // Map image links (cover images)
         val imageLinks = dto.images.map { image ->
             OpdsLink(
                 href = image.href,
@@ -446,24 +463,25 @@ class OpdsRepositoryImpl @Inject constructor() : OpdsRepository {
     }
 
     /**
-     * Downloads a cover image from the given URL.
+     * Downloads a cover image from the given URL, scoping Basic Auth to [authOriginUrl].
      */
-    override suspend fun downloadCover(url: String, username: String?, password: String?): ByteArray? {
+    override suspend fun downloadCover(
+        url: String,
+        username: String?,
+        password: String?,
+        authOriginUrl: String
+    ): ByteArray? {
         return withContext(Dispatchers.IO) {
             try {
-                val client = createOkHttpClient(username, password)
-                val request = okhttp3.Request.Builder()
-                    .url(encodeUrl(url))
-                    .build()
-
-                val response = client.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    return@withContext null
+                val request = buildRequest(url, username, password, authOriginUrl = authOriginUrl)
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@withContext null
+                    }
+                    response.body?.bytes()
                 }
-
-                response.body?.bytes()
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.w(TAG, "Failed to download OPDS cover", e)
                 null
             }
         }

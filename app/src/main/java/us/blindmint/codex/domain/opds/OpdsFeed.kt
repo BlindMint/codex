@@ -9,5 +9,6 @@ package us.blindmint.codex.domain.opds
 data class OpdsFeed(
     val title: String,
     val entries: List<OpdsEntry> = emptyList(),
-    val links: List<OpdsLink> = emptyList()
+    val links: List<OpdsLink> = emptyList(),
+    val sourceUrl: String? = null
 )

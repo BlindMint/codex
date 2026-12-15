@@ -40,23 +40,14 @@ import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import okhttp3.Credentials
 import us.blindmint.codex.domain.opds.OpdsEntry
+import us.blindmint.codex.domain.opds.OpdsUrlUtils
 import us.blindmint.codex.presentation.core.components.common.StyledText
 
 /**
  * Resolves a potentially relative URL against a base URL.
  * Returns the resolved absolute URL, or the original href if resolution fails.
  */
-fun resolveUrl(baseUrl: String, href: String): String {
-    return try {
-        if (href.startsWith("http://") || href.startsWith("https://")) {
-            href
-        } else {
-            java.net.URI(baseUrl).resolve(href).toString()
-        }
-    } catch (e: Exception) {
-        href // Fallback to original
-    }
-}
+fun resolveUrl(baseUrl: String, href: String): String = OpdsUrlUtils.resolveUrl(baseUrl, href)
 
 @Composable
 fun OpdsBookPreview(
@@ -105,13 +96,16 @@ fun OpdsBookPreview(
                 rawUrl?.let { resolveUrl(baseUrl, it) }
             }
 
-            // Create ImageRequest with auth headers if credentials are provided
-            val imageRequest = remember(coverUrl, username, password) {
+            // Create ImageRequest with auth headers ONLY when coverUrl matches the OPDS source origin
+            val imageRequest = remember(coverUrl, baseUrl, username, password) {
                 coverUrl?.let { url ->
                     ImageRequest.Builder(context)
                         .data(url)
                         .apply {
-                            if (!username.isNullOrBlank() && !password.isNullOrBlank()) {
+                            if (!username.isNullOrBlank() &&
+                                !password.isNullOrBlank() &&
+                                OpdsUrlUtils.shouldSendCredentials(url, baseUrl)
+                            ) {
                                 addHeader("Authorization", Credentials.basic(username, password))
                             }
                         }
