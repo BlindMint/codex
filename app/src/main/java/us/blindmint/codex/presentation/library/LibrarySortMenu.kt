@@ -96,15 +96,17 @@ fun LibrarySortMenu(
     var availableSeries by remember { mutableStateOf<Set<String>>(emptySet()) }
     var availableLanguages by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Load metadata on composition
-    LaunchedEffect(Unit) {
-        libraryModel.loadMetadata(
-            onTagsLoaded = { tags -> availableTags = tags.toSet() },
-            onAuthorsLoaded = { authors -> availableAuthors = authors.toSet() },
-            onSeriesLoaded = { series -> availableSeries = series.toSet() },
-            onLanguagesLoaded = { languages -> availableLanguages = languages.toSet() },
-            onYearRangeLoaded = { _, _ -> /* Year range disabled */ }
-        )
+    // Refresh filter metadata whenever the menu opens or the library changes
+    LaunchedEffect(show, libraryState.books.size) {
+        if (show) {
+            libraryModel.loadMetadata(
+                onTagsLoaded = { tags -> availableTags = tags.toSet() },
+                onAuthorsLoaded = { authors -> availableAuthors = authors.toSet() },
+                onSeriesLoaded = { series -> availableSeries = series.toSet() },
+                onLanguagesLoaded = { languages -> availableLanguages = languages.toSet() },
+                onYearRangeLoaded = { _, _ -> /* Year range disabled */ }
+            )
+        }
     }
 
     val sortedTags = availableTags.sorted()
@@ -136,7 +138,7 @@ fun LibrarySortMenu(
             selectedTags = selectedTags,
             selectedAuthors = selectedAuthors,
             selectedSeries = selectedSeries,
-            publicationYearRange = 1900..2026, // Default range since year slider is disabled
+            publicationYearRange = libraryState.filterState.publicationYearRange,
             selectedLanguages = selectedLanguages
         )
         libraryModel.onEvent(LibraryEvent.OnUpdateFilterState(newFilterState))
@@ -149,7 +151,7 @@ fun LibrarySortMenu(
         selectedAuthors = emptySet()
         selectedSeries = emptySet()
         selectedLanguages = emptySet()
-        updateFilterState()
+        libraryModel.onEvent(LibraryEvent.OnUpdateFilterState(FilterState()))
     }
 
     // Subpanel state
@@ -247,9 +249,18 @@ fun LibrarySortMenu(
                 selectedTags = if (selected) selectedTags + item else selectedTags - item
                 updateFilterState()
             },
-            onSelectAll = { selectedTags = sortedTags.toSet() },
-            onDeselectAll = { selectedTags = emptySet() },
-            onReset = { selectedTags = libraryState.filterState.selectedTags },
+            onSelectAll = {
+                selectedTags = sortedTags.toSet()
+                updateFilterState()
+            },
+            onDeselectAll = {
+                selectedTags = emptySet()
+                updateFilterState()
+            },
+            onReset = {
+                selectedTags = emptySet()
+                updateFilterState()
+            },
             onDismiss = { showTagsSubpanel = false }
         )
     }
@@ -265,9 +276,18 @@ fun LibrarySortMenu(
                 selectedAuthors = if (selected) selectedAuthors + item else selectedAuthors - item
                 updateFilterState()
             },
-            onSelectAll = { selectedAuthors = sortedAuthors.toSet() },
-            onDeselectAll = { selectedAuthors = emptySet() },
-            onReset = { selectedAuthors = libraryState.filterState.selectedAuthors },
+            onSelectAll = {
+                selectedAuthors = sortedAuthors.toSet()
+                updateFilterState()
+            },
+            onDeselectAll = {
+                selectedAuthors = emptySet()
+                updateFilterState()
+            },
+            onReset = {
+                selectedAuthors = emptySet()
+                updateFilterState()
+            },
             onDismiss = { showAuthorsSubpanel = false }
         )
     }
@@ -283,9 +303,18 @@ fun LibrarySortMenu(
                 selectedSeries = if (selected) selectedSeries + item else selectedSeries - item
                 updateFilterState()
             },
-            onSelectAll = { selectedSeries = sortedSeries.toSet() },
-            onDeselectAll = { selectedSeries = emptySet() },
-            onReset = { selectedSeries = libraryState.filterState.selectedSeries },
+            onSelectAll = {
+                selectedSeries = sortedSeries.toSet()
+                updateFilterState()
+            },
+            onDeselectAll = {
+                selectedSeries = emptySet()
+                updateFilterState()
+            },
+            onReset = {
+                selectedSeries = emptySet()
+                updateFilterState()
+            },
             onDismiss = { showSeriesSubpanel = false }
         )
     }

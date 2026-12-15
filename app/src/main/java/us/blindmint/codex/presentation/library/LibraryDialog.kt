@@ -22,6 +22,7 @@ fun LibraryDialog(
     actionMoveDialog: (LibraryEvent.OnActionMoveDialog) -> Unit,
     actionDeleteDialog: (LibraryEvent.OnActionDeleteDialog) -> Unit,
     actionClearProgressHistoryDialog: (LibraryEvent.OnActionClearProgressHistoryDialog) -> Unit,
+    actionBulkEditMetadata: (LibraryEvent.OnActionBulkEditMetadata) -> Unit,
     actionBulkEditTags: (LibraryEvent.OnActionBulkEditTags) -> Unit,
     actionBulkEditSeries: (LibraryEvent.OnActionBulkEditSeries) -> Unit,
     actionBulkEditLanguages: (LibraryEvent.OnActionBulkEditLanguages) -> Unit,
@@ -38,7 +39,7 @@ fun LibraryDialog(
             )
         }
 
-        "clear_progress_history_dialog" -> {
+        LibraryScreen.CLEAR_PROGRESS_HISTORY_DIALOG -> {
             LibraryDeleteDialog(
                 selectedItemsCount = selectedItemsCount,
                 actionDeleteDialog = { event ->
@@ -58,6 +59,7 @@ fun LibraryDialog(
             if (selectedBooks.isNotEmpty()) {
                 BulkEditBottomSheet(
                     selectedBooks = selectedBooks,
+                    actionBulkEditMetadata = actionBulkEditMetadata,
                     actionBulkEditTags = actionBulkEditTags,
                     actionBulkEditSeries = actionBulkEditSeries,
                     actionBulkEditLanguages = actionBulkEditLanguages,

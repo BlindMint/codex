@@ -220,7 +220,9 @@ object LibraryScreen : Screen, Parcelable {
             actionDeleteDialog = screenModel::onEvent,
             showDeleteDialog = screenModel::onEvent,
             showClearProgressHistoryDialog = screenModel::onEvent,
+            actionClearProgressHistoryDialog = screenModel::onEvent,
             showBulkEditDialog = screenModel::onEvent,
+            actionBulkEditMetadata = screenModel::onEvent,
             actionBulkEditTags = screenModel::onEvent,
             actionBulkEditSeries = screenModel::onEvent,
             actionBulkEditLanguages = screenModel::onEvent,
@@ -230,7 +232,10 @@ object LibraryScreen : Screen, Parcelable {
             sortMenuVisibility = screenModel::onEvent,
             allSelectedBooksAreFavorites = screenModel.allSelectedBooksAreFavorites,
             toggleSelectedBooksFavorite = screenModel::toggleSelectedBooksFavorite,
-            allBooksSelected = state.value.selectedItemsCount == state.value.books.count() && state.value.hasSelectedItems,
+            allBooksSelected = run {
+                val currentTabBooks = tabs.value.getOrNull(pagerState.currentPage)?.books.orEmpty()
+                currentTabBooks.isNotEmpty() && currentTabBooks.all { it.selected }
+            },
             selectAllBooks = screenModel::onEvent,
             navigateToBrowse = {
                 navigator.push(BrowseScreen)

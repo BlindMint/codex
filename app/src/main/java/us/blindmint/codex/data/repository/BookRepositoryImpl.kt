@@ -44,6 +44,7 @@ private const val GET_BOOKS_BY_ID = "GET BOOKS, REPO"
 private const val INSERT_BOOK = "INSERT BOOK, REPO"
 private const val UPDATE_BOOK = "UPDATE BOOK, REPO"
 private const val DELETE_BOOKS = "DELETE BOOKS, REPO"
+private const val SQLITE_IN_CHUNK_SIZE = 500
 
 @Suppress("DEPRECATION")
 @Singleton
@@ -92,30 +93,21 @@ class BookRepositoryImpl @Inject constructor(
         val filteredBooks = if (lowerQuery.isBlank()) {
             candidates
         } else {
-            candidates.filter { bookEntity ->
+            candidates.mapNotNull { bookEntity ->
                 val lowerTitle = bookEntity.title.lowercase()
                 val titleDist = minSubstringDistance(lowerQuery, lowerTitle, threshold)
                 val authorDist = bookEntity.authors.minOfOrNull { author ->
                     minSubstringDistance(lowerQuery, author.lowercase(), threshold)
                 } ?: Int.MAX_VALUE
-
-                minOf(titleDist, authorDist) <= threshold
-            }.sortedBy { bookEntity ->
-                val lowerTitle = bookEntity.title.lowercase()
-                val titleDist = minSubstringDistance(lowerQuery, lowerTitle, threshold)
-                val authorDist = bookEntity.authors.minOfOrNull { author ->
-                    minSubstringDistance(lowerQuery, author.lowercase(), threshold)
-                } ?: Int.MAX_VALUE
-                minOf(titleDist, authorDist)
-            }
+                val bestDist = minOf(titleDist, authorDist)
+                if (bestDist <= threshold) bookEntity to bestDist else null
+            }.sortedBy { it.second }.map { it.first }
         }
 
         Log.i(GET_BOOKS, "Found ${filteredBooks.size} books (from ${candidates.size} candidates).")
 
-        // Rest of the method (history lookup, mapping) remains unchanged
         val bookIds = filteredBooks.map { it.id }
-        val histories = database.getLatestHistoryForBooks(bookIds)
-        val historyMap: Map<Int, HistoryEntity?> = histories.groupBy { it.bookId }.mapValues { entry -> entry.value.firstOrNull() }
+        val historyMap = getLatestHistoryMap(bookIds)
 
         return filteredBooks.map { entity ->
             bookMapper.toBook(entity).copy(lastOpened = historyMap[entity.id]?.time)
@@ -127,15 +119,27 @@ class BookRepositoryImpl @Inject constructor(
      */
     override suspend fun getBooksById(ids: List<Int>): List<Book> {
         Log.i(GET_BOOKS_BY_ID, "Getting books with ids: $ids.")
-        val books = database.findBooksById(ids)
+        if (ids.isEmpty()) return emptyList()
 
-        // Batch history lookup instead of N+1 individual queries
-        val histories = database.getLatestHistoryForBooks(books.map { it.id })
-        val historyMap = histories.groupBy { it.bookId }.mapValues { it.value.firstOrNull() }
+        val books = ids.distinct().chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+            database.findBooksById(chunk)
+        }
+
+        // Batch history lookup in SQLite-safe chunks instead of N+1 or >999 bind-var queries
+        val historyMap = getLatestHistoryMap(books.map { it.id })
 
         return books.map { entity ->
             bookMapper.toBook(entity).copy(lastOpened = historyMap[entity.id]?.time)
         }
+    }
+
+    private suspend fun getLatestHistoryMap(bookIds: List<Int>): Map<Int, HistoryEntity> {
+        if (bookIds.isEmpty()) return emptyMap()
+        return bookIds.distinct()
+            .chunked(SQLITE_IN_CHUNK_SIZE)
+            .flatMap { chunk -> database.getLatestHistoryForBooks(chunk) }
+            .groupBy { it.bookId }
+            .mapValues { (_, entries) -> entries.maxBy { it.time } }
     }
 
     /**

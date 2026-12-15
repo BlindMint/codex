@@ -78,6 +78,7 @@ fun computeSharedAuthors(books: List<Book>): List<String> {
 @Composable
 fun BulkEditBottomSheet(
     selectedBooks: List<Book>,
+    actionBulkEditMetadata: (LibraryEvent.OnActionBulkEditMetadata) -> Unit,
     actionBulkEditTags: (LibraryEvent.OnActionBulkEditTags) -> Unit,
     actionBulkEditSeries: (LibraryEvent.OnActionBulkEditSeries) -> Unit,
     actionBulkEditLanguages: (LibraryEvent.OnActionBulkEditLanguages) -> Unit,
@@ -160,19 +161,16 @@ fun BulkEditBottomSheet(
                                 disableOnClick = false,
                                 modifier = Modifier.size(24.dp)
                             ) {
-                                // Apply all pending changes to database
-                                if (pendingTags != null) {
-                                    actionBulkEditTags(LibraryEvent.OnActionBulkEditTags(pendingTags!!, context))
-                                }
-                                if (pendingSeries != null) {
-                                    actionBulkEditSeries(LibraryEvent.OnActionBulkEditSeries(pendingSeries!!, context))
-                                }
-                                if (pendingLanguages != null) {
-                                    actionBulkEditLanguages(LibraryEvent.OnActionBulkEditLanguages(pendingLanguages!!, context))
-                                }
-                                if (pendingAuthors != null) {
-                                    actionBulkEditAuthors(LibraryEvent.OnActionBulkEditAuthors(pendingAuthors!!, context))
-                                }
+                                // Apply all pending changes atomically in a single update
+                                actionBulkEditMetadata(
+                                    LibraryEvent.OnActionBulkEditMetadata(
+                                        tags = pendingTags,
+                                        series = pendingSeries,
+                                        languages = pendingLanguages,
+                                        authors = pendingAuthors,
+                                        context = context
+                                    )
+                                )
                                 // Clear pending state
                                 pendingTags = null
                                 pendingSeries = null

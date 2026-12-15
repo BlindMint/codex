@@ -47,7 +47,9 @@ fun LibraryContent(
     actionMoveDialog: (LibraryEvent.OnActionMoveDialog) -> Unit,
     actionDeleteDialog: (LibraryEvent.OnActionDeleteDialog) -> Unit,
     showClearProgressHistoryDialog: (LibraryEvent.OnShowClearProgressHistoryDialog) -> Unit,
+    actionClearProgressHistoryDialog: (LibraryEvent.OnActionClearProgressHistoryDialog) -> Unit,
     showBulkEditDialog: (LibraryEvent.OnShowBulkEditDialog) -> Unit,
+    actionBulkEditMetadata: (LibraryEvent.OnActionBulkEditMetadata) -> Unit,
     actionBulkEditTags: (LibraryEvent.OnActionBulkEditTags) -> Unit,
     actionBulkEditSeries: (LibraryEvent.OnActionBulkEditSeries) -> Unit,
     actionBulkEditLanguages: (LibraryEvent.OnActionBulkEditLanguages) -> Unit,
@@ -72,11 +74,8 @@ fun LibraryContent(
         selectedItemsCount = selectedItemsCount,
         actionMoveDialog = actionMoveDialog,
         actionDeleteDialog = actionDeleteDialog,
-        actionClearProgressHistoryDialog = { event ->
-            showClearProgressHistoryDialog(
-                LibraryEvent.OnShowClearProgressHistoryDialog
-            )
-        },
+        actionClearProgressHistoryDialog = actionClearProgressHistoryDialog,
+        actionBulkEditMetadata = actionBulkEditMetadata,
         actionBulkEditTags = actionBulkEditTags,
         actionBulkEditSeries = actionBulkEditSeries,
         actionBulkEditLanguages = actionBulkEditLanguages,

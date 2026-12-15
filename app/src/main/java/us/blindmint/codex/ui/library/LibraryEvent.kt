@@ -70,7 +70,9 @@ sealed class LibraryEvent {
 
     data object OnToggleSelectedBooksFavorite : LibraryEvent()
 
-    data object OnSelectAllBooks : LibraryEvent()
+    data class OnSelectAllBooks(
+        val visibleBookIds: Set<Int>
+    ) : LibraryEvent()
 
     data object OnShowBulkEditDialog : LibraryEvent()
 
@@ -91,6 +93,14 @@ sealed class LibraryEvent {
 
     data class OnActionBulkEditAuthors(
         val authors: List<String>,
+        val context: Context
+    ) : LibraryEvent()
+
+    data class OnActionBulkEditMetadata(
+        val tags: List<String>? = null,
+        val series: List<String>? = null,
+        val languages: List<String>? = null,
+        val authors: List<String>? = null,
         val context: Context
     ) : LibraryEvent()
 

@@ -201,7 +201,12 @@ fun LibraryTopBar(
                         enabled = !isLoading && !isRefreshing,
                         disableOnClick = false,
                     ) {
-                        selectAllBooks(LibraryEvent.OnSelectAllBooks)
+                        val visibleIds = categories.getOrNull(pagerState.currentPage)
+                            ?.books
+                            ?.map { it.data.id }
+                            ?.toSet()
+                            .orEmpty()
+                        selectAllBooks(LibraryEvent.OnSelectAllBooks(visibleIds))
                     }
                     IconButton(
                         icon = if (allSelectedBooksAreFavorites) Icons.Filled.Star else Icons.Outlined.StarBorder,

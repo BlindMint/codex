@@ -96,7 +96,17 @@ interface BookDao {
     @Query("SELECT * FROM historyentity WHERE bookId = :bookId ORDER BY time DESC LIMIT 1")
     suspend fun getLatestHistoryForBook(bookId: Int): HistoryEntity?
 
-    @Query("SELECT * FROM historyentity WHERE bookId IN (:bookIds) ORDER BY time DESC")
+    @Query(
+        """
+        SELECT h.* FROM historyentity h
+        INNER JOIN (
+            SELECT bookId, MAX(time) AS maxTime
+            FROM historyentity
+            WHERE bookId IN (:bookIds)
+            GROUP BY bookId
+        ) latest ON h.bookId = latest.bookId AND h.time = latest.maxTime
+        """
+    )
     suspend fun getLatestHistoryForBooks(bookIds: List<Int>): List<HistoryEntity>
 
     @Query("SELECT * FROM historyentity ORDER BY time DESC LIMIT :limit")

@@ -42,6 +42,7 @@ class LibraryModel @Inject constructor(
 ) : ViewModel() {
 
     private val mutex = Mutex()
+    private val bulkEditMutex = Mutex()
 
     private val _state = MutableStateFlow(LibraryState())
     val state = _state.asStateFlow()
@@ -308,7 +309,7 @@ class LibraryModel @Inject constructor(
             viewModelScope.launch {
                 _state.update {
                     it.copy(
-                        dialog = "clear_progress_history_dialog"
+                        dialog = LibraryScreen.CLEAR_PROGRESS_HISTORY_DIALOG
                     )
                 }
             }
@@ -324,6 +325,9 @@ class LibraryModel @Inject constructor(
 
                 _state.update {
                     it.copy(
+                        books = it.books.map { book -> book.copy(selected = false) },
+                        selectedItemsCount = 0,
+                        hasSelectedItems = false,
                         dialog = null
                     )
                 }
@@ -406,18 +410,26 @@ class LibraryModel @Inject constructor(
 
             is LibraryEvent.OnSelectAllBooks -> {
                 viewModelScope.launch(Dispatchers.IO) {
-                    val allSelected = _state.value.books.all { it.selected }
-                    val newSelectedState = !allSelected
+                    val visibleIds = event.visibleBookIds
+                    val visibleBooks = _state.value.books.filter { it.data.id in visibleIds }
+                    val allVisibleSelected = visibleBooks.isNotEmpty() && visibleBooks.all { it.selected }
+                    val newSelectedState = !allVisibleSelected
 
                     val editedList = _state.value.books.map { book ->
-                        book.copy(selected = newSelectedState)
+                        val selected = if (newSelectedState) {
+                            book.data.id in visibleIds
+                        } else {
+                            false
+                        }
+                        book.copy(selected = selected)
                     }
+                    val selectedCount = editedList.count { it.selected }
 
                     _state.update {
                         it.copy(
                             books = editedList,
-                            selectedItemsCount = if (newSelectedState) editedList.size else 0,
-                            hasSelectedItems = newSelectedState
+                            selectedItemsCount = selectedCount,
+                            hasSelectedItems = selectedCount > 0
                         )
                     }
                 }
@@ -438,180 +450,47 @@ class LibraryModel @Inject constructor(
                 }
             }
 
+            is LibraryEvent.OnActionBulkEditMetadata -> {
+                applyBulkMetadataEdit(
+                    tags = event.tags,
+                    series = event.series,
+                    languages = event.languages,
+                    authors = event.authors,
+                    context = event.context,
+                    toastMessage = "Metadata updated"
+                )
+            }
+
             is LibraryEvent.OnActionBulkEditTags -> {
-                viewModelScope.launch(Dispatchers.IO) {
-                    // Get current shared tags
-                    val selectedBooks = _state.value.books.filter { it.selected }.map { it.data }
-                    val oldSharedTags = if (selectedBooks.isNotEmpty()) {
-                        selectedBooks.map { it.tags.toSet() }
-                            .reduce { acc, set -> acc.intersect(set) }
-                            .toList()
-                    } else {
-                        emptyList()
-                    }
-
-                    // Calculate what was added/removed
-                    val addedTags = (event.tags - oldSharedTags.toSet()).toList()
-                    val removedTags = (oldSharedTags.toSet() - event.tags.toSet()).toList()
-
-                    _state.value.books.forEach { book ->
-                        if (book.selected) {
-                            // Non-destructive merge: add new tags, remove deleted tags
-                            val updatedTags = (book.data.tags.toSet() + addedTags.toSet() - removedTags.toSet()).toList().sorted()
-                            bookRepository.updateBook(book.data.copy(tags = updatedTags))
-                        }
-                    }
-
-                    _state.update {
-                        it.copy(
-                            books = it.books.map { book ->
-                                if (book.selected) {
-                                    val updatedTags = (book.data.tags.toSet() + addedTags.toSet() - removedTags.toSet()).toList().sorted()
-                                    book.copy(data = book.data.copy(tags = updatedTags))
-                                } else {
-                                    book
-                                }
-                            },
-                            dialog = null
-                        )
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        "Tags updated".showToast(context = event.context)
-                    }
-                }
+                applyBulkMetadataEdit(
+                    tags = event.tags,
+                    context = event.context,
+                    toastMessage = "Tags updated"
+                )
             }
 
             is LibraryEvent.OnActionBulkEditSeries -> {
-                viewModelScope.launch(Dispatchers.IO) {
-                    // Get current shared series
-                    val selectedBooks = _state.value.books.filter { it.selected }.map { it.data }
-                    val oldSharedSeries = if (selectedBooks.isNotEmpty()) {
-                        selectedBooks.map { it.series.toSet() }
-                            .reduce { acc, set -> acc.intersect(set) }
-                            .toList()
-                    } else {
-                        emptyList()
-                    }
-
-                    // Calculate what was added/removed
-                    val addedSeries = (event.series - oldSharedSeries.toSet()).toList()
-                    val removedSeries = (oldSharedSeries.toSet() - event.series.toSet()).toList()
-
-                    _state.value.books.forEach { book ->
-                        if (book.selected) {
-                            // Non-destructive merge: add new series, remove deleted series
-                            val updatedSeries = (book.data.series.toSet() + addedSeries.toSet() - removedSeries.toSet()).toList().sorted()
-                            bookRepository.updateBook(book.data.copy(series = updatedSeries))
-                        }
-                    }
-
-                    _state.update {
-                        it.copy(
-                            books = it.books.map { book ->
-                                if (book.selected) {
-                                    val updatedSeries = (book.data.series.toSet() + addedSeries.toSet() - removedSeries.toSet()).toList().sorted()
-                                    book.copy(data = book.data.copy(series = updatedSeries))
-                                } else {
-                                    book
-                                }
-                            },
-                            dialog = null
-                        )
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        "Series updated".showToast(context = event.context)
-                    }
-                }
+                applyBulkMetadataEdit(
+                    series = event.series,
+                    context = event.context,
+                    toastMessage = "Series updated"
+                )
             }
 
             is LibraryEvent.OnActionBulkEditLanguages -> {
-                viewModelScope.launch(Dispatchers.IO) {
-                    // Get current shared languages
-                    val selectedBooks = _state.value.books.filter { it.selected }.map { it.data }
-                    val oldSharedLanguages = if (selectedBooks.isNotEmpty()) {
-                        selectedBooks.map { it.languages.toSet() }
-                            .reduce { acc, set -> acc.intersect(set) }
-                            .toList()
-                    } else {
-                        emptyList()
-                    }
-
-                    // Calculate what was added/removed
-                    val addedLanguages = (event.languages - oldSharedLanguages.toSet()).toList()
-                    val removedLanguages = (oldSharedLanguages.toSet() - event.languages.toSet()).toList()
-
-                    _state.value.books.forEach { book ->
-                        if (book.selected) {
-                            // Non-destructive merge: add new languages, remove deleted languages
-                            val updatedLanguages = (book.data.languages.toSet() + addedLanguages.toSet() - removedLanguages.toSet()).toList().sorted()
-                            bookRepository.updateBook(book.data.copy(languages = updatedLanguages))
-                        }
-                    }
-
-                    _state.update {
-                        it.copy(
-                            books = it.books.map { book ->
-                                if (book.selected) {
-                                    val updatedLanguages = (book.data.languages.toSet() + addedLanguages.toSet() - removedLanguages.toSet()).toList().sorted()
-                                    book.copy(data = book.data.copy(languages = updatedLanguages))
-                                } else {
-                                    book
-                                }
-                            },
-                            dialog = null
-                        )
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        "Languages updated".showToast(context = event.context)
-                    }
-                }
+                applyBulkMetadataEdit(
+                    languages = event.languages,
+                    context = event.context,
+                    toastMessage = "Languages updated"
+                )
             }
 
             is LibraryEvent.OnActionBulkEditAuthors -> {
-                viewModelScope.launch(Dispatchers.IO) {
-                    // Get current shared authors
-                    val selectedBooks = _state.value.books.filter { it.selected }.map { it.data }
-                    val oldSharedAuthors = if (selectedBooks.isNotEmpty()) {
-                        selectedBooks.map { it.authors.toSet() }
-                            .reduce { acc, set -> acc.intersect(set) }
-                            .toList()
-                    } else {
-                        emptyList()
-                    }
-
-                    // Calculate what was added/removed
-                    val addedAuthors = (event.authors - oldSharedAuthors.toSet()).toList()
-                    val removedAuthors = (oldSharedAuthors.toSet() - event.authors.toSet()).toList()
-
-                    _state.value.books.forEach { book ->
-                        if (book.selected) {
-                            // Non-destructive merge: add new authors, remove deleted authors
-                            val updatedAuthors = (book.data.authors.toSet() + addedAuthors.toSet() - removedAuthors.toSet()).toList().sorted()
-                            bookRepository.updateBook(book.data.copy(authors = updatedAuthors))
-                        }
-                    }
-
-                    _state.update {
-                        it.copy(
-                            books = it.books.map { book ->
-                                if (book.selected) {
-                                    val updatedAuthors = (book.data.authors.toSet() + addedAuthors.toSet() - removedAuthors.toSet()).toList().sorted()
-                                    book.copy(data = book.data.copy(authors = updatedAuthors))
-                                } else {
-                                    book
-                                }
-                            },
-                            dialog = null
-                        )
-                    }
-
-                    withContext(Dispatchers.Main) {
-                        "Authors updated".showToast(context = event.context)
-                    }
-                }
+                applyBulkMetadataEdit(
+                    authors = event.authors,
+                    context = event.context,
+                    toastMessage = "Authors updated"
+                )
             }
 
             is LibraryEvent.OnActionBulkEditCategory -> {
@@ -775,15 +654,97 @@ class LibraryModel @Inject constructor(
                     book.languages.any { bookLanguage -> bookLanguage.equals(selectedLanguage, ignoreCase = true) }
                 }
 
-            // Filter by publication year range
-            val yearMatch = if (book.publicationDate != null) {
-                val bookYear = java.time.Instant.ofEpochMilli(book.publicationDate).atZone(java.time.ZoneId.systemDefault()).year
-                bookYear in filterState.publicationYearRange
-            } else {
-                true // Include books without publication date
-            }
+            // Filter by publication year range only when explicitly configured
+            val yearMatch = filterState.publicationYearRange?.let { range ->
+                if (book.publicationDate != null) {
+                    val bookYear = java.time.Instant.ofEpochMilli(book.publicationDate)
+                        .atZone(java.time.ZoneId.systemDefault()).year
+                    bookYear in range
+                } else {
+                    true // Include books without publication date
+                }
+            } ?: true
 
             statusMatch && tagsMatch && authorsMatch && seriesMatch && languagesMatch && yearMatch
+        }
+    }
+
+    private fun applyBulkMetadataEdit(
+        tags: List<String>? = null,
+        series: List<String>? = null,
+        languages: List<String>? = null,
+        authors: List<String>? = null,
+        context: android.content.Context,
+        toastMessage: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            bulkEditMutex.withLock {
+                val selectedBooks = _state.value.books.filter { it.selected }.map { it.data }
+                if (selectedBooks.isEmpty()) return@withLock
+
+                val updatedById = computeBulkMetadataUpdates(
+                    selectedBooks = selectedBooks,
+                    tags = tags,
+                    series = series,
+                    languages = languages,
+                    authors = authors
+                )
+
+                updatedById.values.forEach { updatedBook ->
+                    bookRepository.updateBook(updatedBook)
+                }
+
+                _state.update { state ->
+                    state.copy(
+                        books = state.books.map { selectable ->
+                            updatedById[selectable.data.id]?.let { updated ->
+                                selectable.copy(data = updated)
+                            } ?: selectable
+                        },
+                        dialog = null
+                    )
+                }
+
+                withContext(Dispatchers.Main) {
+                    toastMessage.showToast(context = context)
+                }
+            }
+        }
+    }
+
+    companion object {
+        internal fun computeBulkMetadataUpdates(
+            selectedBooks: List<Book>,
+            tags: List<String>? = null,
+            series: List<String>? = null,
+            languages: List<String>? = null,
+            authors: List<String>? = null
+        ): Map<Int, Book> {
+            if (selectedBooks.isEmpty()) return emptyMap()
+
+            fun sharedSet(selector: (Book) -> List<String>): Set<String> =
+                selectedBooks.map { selector(it).toSet() }.reduce { acc, set -> acc.intersect(set) }
+
+            val oldSharedTags = tags?.let { sharedSet { b -> b.tags } }
+            val oldSharedSeries = series?.let { sharedSet { b -> b.series } }
+            val oldSharedLanguages = languages?.let { sharedSet { b -> b.languages } }
+            val oldSharedAuthors = authors?.let { sharedSet { b -> b.authors } }
+
+            fun mergeField(current: List<String>, oldShared: Set<String>?, newShared: List<String>?): List<String> {
+                if (oldShared == null || newShared == null) return current
+                val added = newShared.toSet() - oldShared
+                val removed = oldShared - newShared.toSet()
+                return (current.toSet() + added - removed).toList().sorted()
+            }
+
+            return selectedBooks.associate { book ->
+                book.id to book.copy(
+                    tags = mergeField(book.tags, oldSharedTags, tags),
+                    series = mergeField(book.series, oldSharedSeries, series),
+                    languages = mergeField(book.languages, oldSharedLanguages, languages),
+                    authors = mergeField(book.authors, oldSharedAuthors, authors)
+                )
+            }
         }
     }
 

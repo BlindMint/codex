@@ -14,6 +14,6 @@ data class FilterState(
     val selectedTags: Set<String> = emptySet(),
     val selectedAuthors: Set<String> = emptySet(),
     val selectedSeries: Set<String> = emptySet(),
-    val publicationYearRange: ClosedRange<Int> = 1900..2026,
+    val publicationYearRange: ClosedRange<Int>? = null,
     val selectedLanguages: Set<String> = emptySet()
 )
