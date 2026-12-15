@@ -11,4 +11,6 @@ import androidx.compose.runtime.Composable
 interface Screen {
     @Composable
     fun Content()
+
+    fun isSameRouteAs(other: Screen): Boolean = this == other
 }

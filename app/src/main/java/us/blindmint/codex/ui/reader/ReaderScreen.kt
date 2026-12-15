@@ -85,6 +85,12 @@ data class ReaderScreen(
     val sessionId: Long = System.currentTimeMillis()  // Forces new ViewModel instance
 ) : Screen, Parcelable {
 
+    override fun isSameRouteAs(other: Screen): Boolean {
+        return other is ReaderScreen &&
+            other.bookId == bookId &&
+            other.startInSpeedReading == startInSpeedReading
+    }
+
     companion object {
         const val CHAPTERS_DRAWER = "chapters_drawer"
         const val BOOKMARKS_DRAWER = "bookmarks_drawer"

@@ -50,6 +50,10 @@ data class SpeedReadingScreen(
     val sessionId: Long = System.currentTimeMillis()  // Forces new ViewModel instance
 ) : Screen, Parcelable {
 
+    override fun isSameRouteAs(other: Screen): Boolean {
+        return other is SpeedReadingScreen && other.bookId == bookId
+    }
+
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.current

@@ -71,7 +71,7 @@ fun NavigationRail(tabs: List<NavigatorItem>) {
                     item = tab,
                     isSelected = currentTab.value::class == tab.screen::class
                 ) {
-                    navigator.push(tab.screen)
+                    navigator.switchTab(tab.screen)
                 }
             }
         }

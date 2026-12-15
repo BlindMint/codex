@@ -24,13 +24,12 @@ class Navigator @AssistedInject constructor(
     @Assisted private val initialScreen: Screen
 ) : ViewModel() {
 
-    val items = savedStateHandle.getStateFlow("items", mutableListOf(initialScreen))
-    private fun StateFlow<MutableList<Screen>>.removeLast() {
-        savedStateHandle["items"] = value.dropLast(1)
-    }
+    val items = savedStateHandle.getStateFlow<ArrayList<Screen>>("items", arrayListOf(initialScreen))
 
-    private fun StateFlow<MutableList<Screen>>.add(item: Screen) {
-        savedStateHandle["items"] = value + item
+    private fun setItems(newItems: List<Screen>) {
+        // Always store a concrete java.util.ArrayList so Bundle marshals @Parcelize Screens via
+        // ParcelableArrayList instead of attempting Java Serialization on SingletonList/Arrays$ArrayList.
+        savedStateHandle["items"] = ArrayList(newItems)
     }
 
     val lastItem = items.map {
@@ -46,43 +45,67 @@ class Navigator @AssistedInject constructor(
         savedStateHandle["stack_event"] = stackEvent
     }
 
-
     fun push(
         targetScreen: Screen,
         popping: Boolean = false,
         saveInBackStack: Boolean = true
     ) {
-        // Special case: Allow multiple OpdsCategoryScreen instances for catalog navigation
-        val isOpdsCategoryScreen = targetScreen::class.simpleName == "OpdsCategoryScreen"
-        val skipDuplicateCheck = isOpdsCategoryScreen
-
         // Use items.value directly for the duplicate check instead of lastItem.value,
         // because lastItem is derived via stateIn() and may be stale after a synchronous pop()
-        val currentTop = items.value.lastOrNull()
+        val currentStack = items.value
+        val currentTop = currentStack.lastOrNull()
 
-        if (!skipDuplicateCheck && currentTop != null && currentTop::class == targetScreen::class) {
+        if (currentTop != null && currentTop.isSameRouteAs(targetScreen)) {
             return
         }
-        if (!saveInBackStack) items.removeLast()
+
+        val updatedStack = ArrayList(currentStack)
+        if (!saveInBackStack && updatedStack.isNotEmpty()) {
+            updatedStack.removeAt(updatedStack.lastIndex)
+        }
 
         changeStackEvent(
             if (popping) StackEvent.Pop
             else StackEvent.Default
         )
 
-        // Re-check after potential removeLast from saveInBackStack
-        val newTop = items.value.lastOrNull()
-        if (!skipDuplicateCheck && newTop != null && newTop::class == targetScreen::class) items.removeLast()
-        items.add(targetScreen)
+        // Re-check after potential pop from saveInBackStack = false
+        val newTop = updatedStack.lastOrNull()
+        if (newTop != null && newTop.isSameRouteAs(targetScreen)) {
+            updatedStack.removeAt(updatedStack.lastIndex)
+        }
+        updatedStack.add(targetScreen)
+        setItems(updatedStack)
+    }
+
+    /**
+     * Switches between top-level navigation tabs without unbounded backstack growth.
+     * Keeps at most [root, tabScreen] (or [root] when returning to the root tab).
+     */
+    fun switchTab(tabScreen: Screen) {
+        val currentStack = items.value
+        val currentTop = currentStack.lastOrNull()
+        if (currentTop != null && currentTop.isSameRouteAs(tabScreen)) {
+            return
+        }
+
+        changeStackEvent(StackEvent.Default)
+        val root = currentStack.firstOrNull() ?: initialScreen
+        if (root.isSameRouteAs(tabScreen)) {
+            setItems(listOf(root))
+        } else {
+            setItems(listOf(root, tabScreen))
+        }
     }
 
     fun pop(popping: Boolean = true) {
-        if (items.value.count() > 1) {
+        val currentStack = items.value
+        if (currentStack.size > 1) {
             changeStackEvent(
                 if (popping) StackEvent.Pop
                 else StackEvent.Default
             )
-            items.removeLast()
+            setItems(currentStack.dropLast(1))
         }
     }
 
@@ -94,7 +117,11 @@ class Navigator @AssistedInject constructor(
     fun popToRootAndPush(targetScreen: Screen) {
         changeStackEvent(StackEvent.Default)
         val root = items.value.firstOrNull() ?: initialScreen
-        savedStateHandle["items"] = listOf(root, targetScreen)
+        if (root.isSameRouteAs(targetScreen)) {
+            setItems(listOf(root))
+        } else {
+            setItems(listOf(root, targetScreen))
+        }
     }
 
     @AssistedFactory
