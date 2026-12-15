@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -54,6 +56,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -87,6 +90,7 @@ import us.blindmint.codex.pdf.model.PdfRenderRequest
 import us.blindmint.codex.pdf.model.PdfSelectionBounds
 import us.blindmint.codex.pdf.model.PdfSelectionState
 import us.blindmint.codex.pdf.model.PdfTileBitmap
+import us.blindmint.codex.pdf.model.PdfVerticalLayout
 import us.blindmint.codex.pdf.model.PdfViewport
 import us.blindmint.codex.pdf.model.createPageLayout
 import us.blindmint.codex.pdf.model.visibleTileRequests
@@ -94,6 +98,7 @@ import us.blindmint.codex.pdf.render.PdfRenderController
 import us.blindmint.codex.ui.reader.ReaderEvent
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 private const val TAG = "CodexPdf"
 private const val VERTICAL_PAGE_SPACING_PX = 12f
@@ -106,24 +111,11 @@ private data class PdfGestureCallbacks(
     val totalContentHeight: Float = 0f
 )
 
-private data class PdfVisiblePage(
-    val pageIndex: Int,
-    val topPx: Float,
-    val leftPx: Float,
-    val widthPx: Float,
-    val heightPx: Float
-)
-
 private data class PdfTransientZoom(
     val scale: Float = 1f,
     val panX: Float = 0f,
     val panY: Float = 0f,
     val active: Boolean = false
-)
-
-private data class VerticalPagesInfo(
-    val pages: List<PdfVisiblePage>,
-    val totalContentHeight: Float
 )
 
 private enum class PdfSingleFingerDragMode {
@@ -366,31 +358,14 @@ fun PdfReaderLayout(
 
     val isVertical = readingDirection == "VERTICAL"
 
-    var lastLayoutsVersion by remember { mutableIntStateOf(0) }
-    var cachedVerticalPages: List<PdfVisiblePage>? by remember { mutableStateOf(null) }
-    var cachedTotalContentHeight: Float by remember { mutableFloatStateOf(0f) }
-
-    if (lastLayoutsVersion != pageLayouts.size) {
-        lastLayoutsVersion = pageLayouts.size
-        var top = 0f
-        val pages = (0 until totalPages).mapNotNull { pageIndex ->
-            val layout = pageLayouts[pageIndex] ?: return@mapNotNull null
-            val page = PdfVisiblePage(
-                pageIndex = pageIndex,
-                topPx = top,
-                leftPx = 0f,
-                widthPx = layout.displayWidthPx,
-                heightPx = layout.displayHeightPx
-            )
-            top += layout.displayHeightPx + VERTICAL_PAGE_SPACING_PX
-            page
-        }
-        cachedVerticalPages = pages
-        cachedTotalContentHeight = pages.lastOrNull()?.let { it.topPx + it.heightPx } ?: 0f
+    var pageLayoutsVersion by remember { mutableIntStateOf(0) }
+    val verticalLayout = remember(pageLayoutsVersion, totalPages) {
+        PdfVerticalLayout.fromPageLayouts(
+            totalPages = totalPages,
+            pageLayouts = pageLayouts,
+            pageSpacingPx = VERTICAL_PAGE_SPACING_PX
+        )
     }
-
-    val verticalPages: List<PdfVisiblePage> = cachedVerticalPages ?: emptyList()
-    val verticalPagesTotalHeight: Float = cachedTotalContentHeight
 
     @Suppress("UNUSED_VARIABLE")
     val _unusedComicScaleType = comicScaleType
@@ -473,34 +448,51 @@ fun PdfReaderLayout(
     fun updatePageLayout(pageIndex: Int, zoom: Float = committedZoom): PdfPageLayout? {
         val currentViewport = viewport ?: return null
         val geometry = pageGeometries[pageIndex] ?: return null
-        val cropBounds = pageCropBounds[pageIndex]
         val layout = geometry.createPageLayout(
             viewport = currentViewport,
             zoomScale = zoom,
             fitWidth = isVertical,
-            cropLeftRatio = cropBounds?.leftRatio ?: 0f,
-            cropTopRatio = cropBounds?.topRatio ?: 0f,
-            cropRightRatio = cropBounds?.rightRatio ?: 1f,
-            cropBottomRatio = cropBounds?.bottomRatio ?: 1f
+            cropLeftRatio = 0f,
+            cropTopRatio = 0f,
+            cropRightRatio = 1f,
+            cropBottomRatio = 1f
         )
         pageLayouts[pageIndex] = layout
+        pageLayoutsVersion += 1
         return layout
     }
 
-    LaunchedEffect(currentPage, isVertical, totalPages, pageLayouts.size, viewport) {
+    LaunchedEffect(viewport, isVertical, totalPages, pageGeometries.size) {
+        val currentViewport = viewport ?: return@LaunchedEffect
+        if (totalPages <= 0 || pageGeometries.isEmpty()) return@LaunchedEffect
+        for (index in 0 until totalPages) {
+            val geometry = pageGeometries[index] ?: continue
+            pageLayouts[index] = geometry.createPageLayout(
+                viewport = currentViewport,
+                zoomScale = 1f,
+                fitWidth = isVertical,
+                cropLeftRatio = 0f,
+                cropTopRatio = 0f,
+                cropRightRatio = 1f,
+                cropBottomRatio = 1f
+            )
+        }
+        pageLayoutsVersion += 1
+    }
+
+    LaunchedEffect(currentPage, isVertical, totalPages, pageLayoutsVersion, viewport) {
         if (totalPages <= 0) return@LaunchedEffect
         val targetPage = currentPage.coerceIn(0, totalPages - 1)
         if (isVertical) {
-            val pages = verticalPages
-            val target = pages.firstOrNull { it.pageIndex == targetPage } ?: return@LaunchedEffect
+            val target = verticalLayout.pageFrameByPageIndex(targetPage, effectiveZoom) ?: return@LaunchedEffect
             val vpHeight = viewport?.heightPx?.toFloat() ?: return@LaunchedEffect
             // Only snap when the target page is not already visible — prevents fighting
             // with user-initiated scrolling and layout-load-triggered recompositions.
             val isAlreadyVisible =
                 target.topPx < verticalScrollPx + vpHeight &&
-                target.topPx + target.heightPx > verticalScrollPx
+                target.bottomPx > verticalScrollPx
             if (!isAlreadyVisible) {
-                verticalScrollPx = target.topPx.coerceAtLeast(0f)
+                verticalScrollPx = verticalLayout.clampScrollPx(target.topPx, effectiveZoom, vpHeight)
             }
             if (!hasRestoredInitialPage) {
                 hasRestoredInitialPage = true
@@ -660,12 +652,12 @@ fun PdfReaderLayout(
                     viewport?.let { currentViewport ->
                         layouts += geometry.createPageLayout(
                             viewport = currentViewport,
-                            zoomScale = committedZoom,
+                            zoomScale = 1f,
                             fitWidth = isVertical,
-                            cropLeftRatio = crop.leftRatio,
-                            cropTopRatio = crop.topRatio,
-                            cropRightRatio = crop.rightRatio,
-                            cropBottomRatio = crop.bottomRatio
+                            cropLeftRatio = 0f,
+                            cropTopRatio = 0f,
+                            cropRightRatio = 1f,
+                            cropBottomRatio = 1f
                         )
                     }
                 }
@@ -676,6 +668,7 @@ fun PdfReaderLayout(
                     pageGeometries.putAll(geometries)
                     pageCropBounds.putAll(crops)
                     layouts.forEach { pageLayouts[it.pageIndex] = it }
+                    pageLayoutsVersion += 1
                     Log.d(TAG, "Prepared PDF session for '${book.title}' with $pageCount pages and ${layouts.size} layouts")
 	                    onTotalPagesLoaded(pageCount)
 	                    onLoadingComplete()
@@ -691,26 +684,31 @@ fun PdfReaderLayout(
         }
     }
 
-    LaunchedEffect(viewport, totalPages, verticalScrollPx, isVertical, pagedIndex, committedZoom) {
+    LaunchedEffect(viewport, totalPages, pageLayoutsVersion, verticalScrollPx, isVertical, pagedIndex, committedZoom, transientZoom.active) {
         val currentViewport = viewport ?: return@LaunchedEffect
         if (totalPages <= 0) return@LaunchedEffect
+        if (isVertical && transientZoom.active) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             if (isVertical) {
-                val pages = verticalPages
                 val preloadMargin = currentViewport.heightPx.toFloat()
-                val visiblePages = pages.filter {
-                    it.topPx + it.heightPx >= verticalScrollPx - preloadMargin &&
-                        it.topPx <= verticalScrollPx + currentViewport.heightPx + preloadMargin
-                }
-                visiblePages.forEach { renderPage(it.pageIndex) }
-                if (visiblePages.isNotEmpty() && !transientZoom.active) {
-                    val viewportCenter = verticalScrollPx + currentViewport.heightPx / 2f
-                    val currentVisible = visiblePages.minByOrNull { abs((it.topPx + it.heightPx / 2f) - viewportCenter) }?.pageIndex
-	                    if (currentVisible != null && currentVisible != currentPage) {
-	                        withContext(Dispatchers.Main) {
-	                            onPageChanged(currentVisible)
-	                        }
-	                    }
+                val visibleFrames = verticalLayout.visibleFrames(
+                    scrollPx = verticalScrollPx,
+                    zoom = committedZoom,
+                    viewportHeightPx = currentViewport.heightPx.toFloat(),
+                    preloadMarginPx = preloadMargin
+                )
+                visibleFrames.forEach { renderPage(it.pageIndex) }
+                if (visibleFrames.isNotEmpty()) {
+                    val currentVisible = verticalLayout.centerPageIndex(
+                        scrollPx = verticalScrollPx,
+                        zoom = committedZoom,
+                        viewportHeightPx = currentViewport.heightPx.toFloat()
+                    )
+                    if (currentVisible != null && currentVisible != currentPage) {
+                        withContext(Dispatchers.Main) {
+                            onPageChanged(currentVisible)
+                        }
+                    }
                 }
             } else {
                 listOf(
@@ -774,159 +772,130 @@ fun PdfReaderLayout(
             totalPages <= 0 || viewport == null -> Box(modifier = Modifier.fillMaxSize())
 
             else -> {
-	                if (isVertical) {
-	                    val pages = verticalPages
-	                    val totalContentHeight = verticalPagesTotalHeight
+                if (isVertical) {
+                    val verticalScrollableState = rememberScrollableState { delta ->
+                        val vpHeight = viewport?.heightPx?.toFloat() ?: return@rememberScrollableState 0f
+                        val previousScroll = verticalScrollPx
+                        verticalScrollPx = verticalLayout.clampScrollPx(
+                            scrollPx = verticalScrollPx - delta,
+                            zoom = effectiveZoom,
+                            viewportHeightPx = vpHeight
+                        )
+                        previousScroll - verticalScrollPx
+                    }
 
-                        fun verticalScrollBounds(zoom: Float, panY: Float): Pair<Float, Float> {
-                            val viewportHeight = viewport?.heightPx?.toFloat() ?: return 0f to 0f
-                            if (viewportHeight <= 0f || totalContentHeight <= 0f) return 0f to 0f
-                            if (zoom <= 1.02f) {
-                                return 0f to max(0f, totalContentHeight - viewportHeight)
-                            }
-
-                            val halfViewport = viewportHeight / 2f
-                            val minScroll = (
-                                -halfViewport + (halfViewport + panY) / zoom
-                            ).coerceAtMost(0f)
-                            val maxScroll = (
-                                totalContentHeight - halfViewport - (halfViewport - panY) / zoom
-                            ).coerceAtLeast(minScroll)
-                            return minScroll to maxScroll
-                        }
-
-                        fun clampVerticalScroll(scrollPx: Float, zoom: Float, panY: Float): Float {
-                            val (minScroll, maxScroll) = verticalScrollBounds(zoom, panY)
-                            return scrollPx.coerceIn(minScroll, maxScroll)
-                        }
-
-                        val verticalScrollableState = rememberScrollableState { delta ->
-                            val zoomForScroll = effectiveZoom.coerceAtLeast(1f)
-                            val previousScroll = verticalScrollPx
-                            verticalScrollPx = clampVerticalScroll(
-                                scrollPx = verticalScrollPx - delta / zoomForScroll,
-                                zoom = effectiveZoom,
-                                panY = effectivePanY
-                            )
-                            (previousScroll - verticalScrollPx) * zoomForScroll
-                        }
-
-	                    Box(
-	                        modifier = Modifier
-	                            .fillMaxSize()
-                                .pointerInput(showMenu) {
-                                    detectCenterTapNonConsuming {
-                                        onMenuToggle()
-                                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                            .pointerInput(showMenu) {
+                                detectCenterTapNonConsuming {
+                                    onMenuToggle()
                                 }
-	                            .verticalZoomPanGesture(
-	                                isZoomed = { effectiveZoom > 1.02f },
-	                                onZoomPan = { zoomFactor, panX, panY ->
-	                                    val nextScale = (transientZoom.scale * zoomFactor).coerceIn(1f / committedZoom, 5f / committedZoom)
+                            }
+                            .verticalZoomPanGesture(
+                                isZoomed = { effectiveZoom > 1.02f },
+                                onZoomPan = { zoomFactor, panX, panY, focusY ->
+                                    val oldZoom = committedZoom * transientZoom.scale
+                                    val nextScale = (transientZoom.scale * zoomFactor).coerceIn(1f / committedZoom, 5f / committedZoom)
                                     val newEffectiveZoom = committedZoom * nextScale
+                                    val vp = viewport
+                                    if (vp != null) {
+                                        verticalScrollPx = verticalLayout.adjustScrollForZoom(
+                                            currentScrollPx = verticalScrollPx,
+                                            oldZoom = oldZoom,
+                                            newZoom = newEffectiveZoom,
+                                            focusY = focusY,
+                                            panY = panY,
+                                            viewportHeightPx = vp.heightPx.toFloat()
+                                        )
+                                    }
                                     val totalPanX = committedPanX + transientZoom.panX + panX
-                                    val totalPanY = committedPanY + transientZoom.panY + panY
-                                    val (clampedPanX, clampedPanY) = if (newEffectiveZoom > 1.02f && viewport != null) {
-                                        val vp = viewport!!
-                                        val maxPanXLocal = max(0f, (vp.widthPx * newEffectiveZoom - vp.widthPx) / 2f)
-                                        val maxPanYLocal = max(0f, (vp.heightPx * newEffectiveZoom - vp.heightPx) / 2f)
-                                        totalPanX.coerceIn(-maxPanXLocal, maxPanXLocal) to
-                                        totalPanY.coerceIn(-maxPanYLocal, maxPanYLocal)
+                                    val clampedPanX = if (newEffectiveZoom > 1.02f && vp != null) {
+                                        val maxPanXLocal = max(0f, (verticalLayout.maxPageWidthPx * newEffectiveZoom - vp.widthPx) / 2f)
+                                        totalPanX.coerceIn(-maxPanXLocal, maxPanXLocal)
                                     } else {
-                                        0f to 0f
+                                        0f
                                     }
                                     transientZoom = PdfTransientZoom(
                                         scale = nextScale,
                                         panX = clampedPanX - committedPanX,
-                                        panY = clampedPanY - committedPanY,
+                                        panY = 0f,
                                         active = true
                                     )
                                 },
                                 onGestureEnd = {
-                                    val committedScale = (committedZoom * transientZoom.scale).coerceIn(1f, 5f)
+                                    val oldZoom = committedZoom * transientZoom.scale
+                                    val committedScale = oldZoom.coerceIn(1f, 5f)
                                     val totalPanX = committedPanX + transientZoom.panX
-                                    val totalPanY = committedPanY + transientZoom.panY
-                                    val (panX, panY) = if (committedScale > 1.02f && viewport != null) {
-                                        val vp = viewport!!
-                                        val contentWidth = vp.widthPx.toFloat()
-                                        val contentHeight = vp.heightPx.toFloat()
-                                        val maxPanXLocal = max(0f, (contentWidth * committedScale - vp.widthPx) / 2f)
-                                        val maxPanYLocal = max(0f, (contentHeight * committedScale - vp.heightPx) / 2f)
-                                        totalPanX.coerceIn(-maxPanXLocal, maxPanXLocal) to totalPanY.coerceIn(-maxPanYLocal, maxPanYLocal)
+                                    val vp = viewport
+                                    val panX = if (committedScale > 1.02f && vp != null) {
+                                        val maxPanXLocal = max(0f, (verticalLayout.maxPageWidthPx * committedScale - vp.widthPx) / 2f)
+                                        totalPanX.coerceIn(-maxPanXLocal, maxPanXLocal)
                                     } else {
-                                        0f to 0f
+                                        0f
+                                    }
+                                    if (vp != null) {
+                                        verticalScrollPx = verticalLayout.adjustScrollForZoom(
+                                            currentScrollPx = verticalScrollPx,
+                                            oldZoom = oldZoom,
+                                            newZoom = committedScale,
+                                            focusY = vp.heightPx / 2f,
+                                            panY = 0f,
+                                            viewportHeightPx = vp.heightPx.toFloat()
+                                        )
                                     }
                                     committedZoom = committedScale
                                     committedPanX = panX
-	                                    committedPanY = panY
-                                    verticalScrollPx = clampVerticalScroll(
-                                        scrollPx = verticalScrollPx,
-                                        zoom = committedScale,
-                                        panY = panY
-                                    )
-	                                    transientZoom = PdfTransientZoom()
-	                                }
-	                            )
-                                .scrollable(
-                                    state = verticalScrollableState,
-                                    orientation = Orientation.Vertical,
-                                    enabled = true,
-                                    flingBehavior = ScrollableDefaults.flingBehavior()
-                                )
-	                            .graphicsLayer(
-	                                scaleX = effectiveZoom,
-                                scaleY = effectiveZoom,
-                                translationX = effectivePanX,
-                                translationY = effectivePanY
+                                    committedPanY = 0f
+                                    transientZoom = PdfTransientZoom()
+                                }
+                            )
+                            .scrollable(
+                                state = verticalScrollableState,
+                                orientation = Orientation.Vertical,
+                                enabled = true,
+                                flingBehavior = ScrollableDefaults.flingBehavior()
                             )
                     ) {
-                        // Derive the visible content range in un-zoomed content
-                        // coordinates from the graphicsLayer transform
-                        // (TransformOrigin.Center + translation).
-                        //
-                        // For a container of height vpH scaled by `effectiveZoom`
-                        // around its centre with translationY = effectivePanY, a
-                        // page at local offset `y` (= topPx - verticalScrollPx) is
-                        // on-screen when:
-                        //
-                        //   screenY = (y - vpH/2) * zoom + vpH/2 + panY  ∈ [0, vpH]
-                        //
-                        // Solving for y gives the visible content band below.
+                        val vpW = viewport!!.widthPx.toFloat()
                         val vpH = viewport!!.heightPx.toFloat()
-                        val halfVp = vpH / 2f
-                        val minVisible = verticalScrollPx + halfVp - (halfVp + effectivePanY) / effectiveZoom
-                        val maxVisible = verticalScrollPx + halfVp + (halfVp - effectivePanY) / effectiveZoom
-                        pages.filter {
-                            it.topPx + it.heightPx >= minVisible && it.topPx <= maxVisible
-                        }.forEach { page ->
+                        verticalLayout.visibleFrames(
+                            scrollPx = verticalScrollPx,
+                            zoom = effectiveZoom,
+                            viewportHeightPx = vpH
+                        ).forEach { frame ->
+                            val pageLeftPx = (vpW - frame.zoomedWidthPx) / 2f + effectivePanX
                             PdfPageSurface(
-                                pageIndex = page.pageIndex,
-                                pageBitmap = pageBitmaps[page.pageIndex],
-                                tiles = pageTiles[page.pageIndex].orEmpty(),
-                                bitmapVersion = activeBitmapVersions[page.pageIndex] ?: 0,
-                                pageLayout = pageLayouts[page.pageIndex],
+                                pageIndex = frame.pageIndex,
+                                pageBitmap = pageBitmaps[frame.pageIndex],
+                                tiles = pageTiles[frame.pageIndex].orEmpty(),
+                                bitmapVersion = activeBitmapVersions[frame.pageIndex] ?: 0,
+                                pageLayout = pageLayouts[frame.pageIndex],
                                 selectionState = selectionState,
-                                uiScale = 1f,
+                                uiScale = effectiveZoom,
                                 uiPanX = 0f,
                                 uiPanY = 0f,
+                                transformOrigin = TransformOrigin(0f, 0f),
                                 modifier = Modifier
                                     .offset {
                                         IntOffset(
-                                            x = page.leftPx.toInt(),
-                                            y = (page.topPx - verticalScrollPx).toInt()
+                                            x = pageLeftPx.roundToInt(),
+                                            y = (frame.topPx - verticalScrollPx).roundToInt()
                                         )
                                     }
-                                    .size(
-                                        width = with(density) { page.widthPx.toDp() },
-                                        height = with(density) { page.heightPx.toDp() }
+                                    .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                                    .requiredSize(
+                                        width = with(density) { frame.widthPx.toDp() },
+                                        height = with(density) { frame.heightPx.toDp() }
                                     ),
-                                contentWidthPx = page.widthPx,
-	                                contentHeightPx = page.heightPx,
-	                                colorFilter = imageColorFilter,
-	                                enableTapGestures = false,
-	                                onTap = { _, _, _, _ -> },
-	                                onLongPress = { _, _ -> }
-	                            )
+                                contentWidthPx = frame.widthPx,
+                                contentHeightPx = frame.heightPx,
+                                colorFilter = imageColorFilter,
+                                enableTapGestures = false,
+                                onTap = { _, _, _, _ -> },
+                                onLongPress = { _, _ -> }
+                            )
                         }
                     }
                 } else {
@@ -1186,7 +1155,7 @@ private fun Modifier.pagedZoomPanGesture(
 @Composable
 private fun Modifier.verticalZoomPanGesture(
     isZoomed: () -> Boolean,
-    onZoomPan: (zoomFactor: Float, panX: Float, panY: Float) -> Unit,
+    onZoomPan: (zoomFactor: Float, panX: Float, panY: Float, focusY: Float) -> Unit,
     onGestureEnd: () -> Unit
 ): Modifier {
     // See pagedZoomPanGesture: observe recomposed state without restarting an
@@ -1230,7 +1199,7 @@ private fun Modifier.verticalZoomPanGesture(
                         val span = (p1 - p2).getDistance()
                         val zoomDelta = if (lastSpan > 0) span / lastSpan else 1f
                         val panDelta = centroid - lastCentroid
-                        currentOnZoomPan(zoomDelta, panDelta.x, panDelta.y)
+                        currentOnZoomPan(zoomDelta, panDelta.x, panDelta.y, centroid.y)
                         lastCentroid = centroid
                         lastSpan = span
                         pointers.forEach { it.consume() }
@@ -1263,7 +1232,7 @@ private fun Modifier.verticalZoomPanGesture(
 
                         if (singleFingerDragMode == PdfSingleFingerDragMode.HorizontalPan && delta.x != 0f) {
                             gestureActive = true
-                            currentOnZoomPan(1f, delta.x, 0f)
+                            currentOnZoomPan(1f, delta.x, 0f, pointer.position.y)
                             pointer.consume()
                         }
                     }
@@ -1298,6 +1267,7 @@ private fun PdfPageSurface(
     contentWidthPx: Float?,
     contentHeightPx: Float?,
     colorFilter: ColorFilter?,
+    transformOrigin: TransformOrigin = TransformOrigin.Center,
     enableTapGestures: Boolean = true,
     onTap: (tapX: Float, tapY: Float, width: Float, height: Float) -> Unit,
     onLongPress: (tapX: Float, tapY: Float) -> Unit
@@ -1337,7 +1307,7 @@ private fun PdfPageSurface(
                     .graphicsLayer(
                         scaleX = uiScale,
                         scaleY = uiScale,
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center,
+                        transformOrigin = transformOrigin,
                         clip = true
                     )
             ) {
