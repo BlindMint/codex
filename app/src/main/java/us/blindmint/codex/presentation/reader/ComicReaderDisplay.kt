@@ -155,13 +155,15 @@ internal fun resolveComicTapTargetPage(
     currentPage: Int,
     totalPages: Int,
     isRtl: Boolean,
-    isLeftTap: Boolean
+    isLeftTap: Boolean,
+    invertHorizontal: Boolean = false
 ): Int? {
     if (totalPages <= 0) return null
+    val effectiveLeftTap = if (invertHorizontal) !isLeftTap else isLeftTap
     val delta = when {
-        isLeftTap && isRtl -> 1
-        isLeftTap && !isRtl -> -1
-        !isLeftTap && isRtl -> -1
+        effectiveLeftTap && isRtl -> 1
+        effectiveLeftTap && !isRtl -> -1
+        !effectiveLeftTap && isRtl -> -1
         else -> 1
     }
     return (currentPage + delta).takeIf { it in 0 until totalPages }
@@ -189,22 +191,18 @@ fun ComicReaderDisplay(
     onPageSelected: (Int) -> Unit,
     loadPage: suspend (Int) -> ImageBitmap?,
     modifier: Modifier = Modifier,
+    comicTapZone: Int = 0,
+    comicInvertTaps: String = "NONE",
     onLongPress: ((pageIndex: Int, bitmapX: Float, bitmapY: Float) -> Unit)? = null,
     invertColors: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val loadedPages = remember {
-        object : LinkedHashMap<Int, Pair<ImageBitmap, Bitmap>>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pair<ImageBitmap, Bitmap>>?): Boolean {
-                return false
-            }
-        }
-    }
-
     val isRTL = readingDirection == "RTL"
     val isVertical = readingDirection == "VERTICAL" || readerMode == "WEBTOON"
+    val tapNavigationEnabled = comicTapZone != 5
+    val invertHorizontalTaps = comicInvertTaps == "HORIZONTAL" || comicInvertTaps == "BOTH"
 
     val contentScale = remember(comicScaleType) {
         when (comicScaleType) {
@@ -268,13 +266,8 @@ fun ComicReaderDisplay(
                         programmaticScrollTarget = -1
                     }
                 }
-                try {
-                    kotlinx.coroutines.flow.flow {
-                        while (lazyListState.isScrollInProgress) {
-                            emit(Unit)
-                        }
-                    }.first()
-                } catch (e: Exception) {
+                if (lazyListState.isScrollInProgress) {
+                    snapshotFlow { lazyListState.isScrollInProgress }.first { !it }
                 }
             } else {
                 if (pagerState.currentPage != targetPage) {
@@ -286,14 +279,7 @@ fun ComicReaderDisplay(
                     }
                 }
                 if (pagerState.isScrollInProgress) {
-                    try {
-                        kotlinx.coroutines.flow.flow {
-                            while (pagerState.isScrollInProgress) {
-                                emit(Unit)
-                            }
-                        }.first()
-                    } catch (e: Exception) {
-                    }
+                    snapshotFlow { pagerState.isScrollInProgress }.first { !it }
                 }
             }
             onScrollRestorationComplete()
@@ -344,13 +330,6 @@ fun ComicReaderDisplay(
             }
     }
 
-    DisposableEffect(bookTitle) {
-        onDispose {
-            loadedPages.values.forEach { it.second.recycle() }
-            loadedPages.clear()
-        }
-    }
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -380,11 +359,11 @@ fun ComicReaderDisplay(
                         Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: targetPage=$targetPage, firstVisibleIndex=$firstVisibleIndex, lastMeasuredIndex=$lastMeasuredIndex, isAlreadyAtTop=$isAlreadyAtTop")
                         if (!isAlreadyAtTop) {
                             programmaticScrollTarget = targetPage
-                            if (lastMeasuredIndex < targetPage) {
+                            if (lastMeasuredIndex in 0 until targetPage) {
                                 Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: target not measured yet, pre-scrolling to $lastMeasuredIndex first")
                                 lazyListState.scrollToItem(lastMeasuredIndex)
+                                kotlinx.coroutines.delay(200)
                             }
-                            kotlinx.coroutines.delay(200)
                             val currentLastMeasured = lazyListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                             Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: scrollToItem($targetPage) (lastMeasuredNow=$currentLastMeasured)")
                             lazyListState.scrollToItem(targetPage)
@@ -427,10 +406,17 @@ fun ComicReaderDisplay(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(showMenu, listState, isRTL, totalPages) {
+                                .pointerInput(
+                                    showMenu,
+                                    pagerState,
+                                    isRTL,
+                                    totalPages,
+                                    tapNavigationEnabled,
+                                    invertHorizontalTaps
+                                ) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
-                                        if (listState.isScrollInProgress) return@awaitEachGesture
+                                        if (pagerState.isScrollInProgress) return@awaitEachGesture
                                         val startPos = down.position
                                         var upPos = startPos
                                         var upTime = down.uptimeMillis
@@ -458,12 +444,13 @@ fun ComicReaderDisplay(
                                                 }
                                             } else {
                                                 when {
-                                                    upPos.x < width * 0.2f -> {
+                                                    tapNavigationEnabled && upPos.x < width * 0.2f -> {
                                                         resolveComicTapTargetPage(
                                                             currentPage = pagerState.currentPage,
                                                             totalPages = totalPages,
                                                             isRtl = isRTL,
-                                                            isLeftTap = true
+                                                            isLeftTap = true,
+                                                            invertHorizontal = invertHorizontalTaps
                                                         )?.let { target ->
                                                             scope.launch {
                                                                 pagerState.animateScrollToPage(target)
@@ -471,12 +458,13 @@ fun ComicReaderDisplay(
                                                         }
                                                     }
 
-                                                    upPos.x > width * 0.8f -> {
+                                                    tapNavigationEnabled && upPos.x > width * 0.8f -> {
                                                         resolveComicTapTargetPage(
                                                             currentPage = pagerState.currentPage,
                                                             totalPages = totalPages,
                                                             isRtl = isRTL,
-                                                            isLeftTap = false
+                                                            isLeftTap = false,
+                                                            invertHorizontal = invertHorizontalTaps
                                                         )?.let { target ->
                                                             scope.launch {
                                                                 pagerState.animateScrollToPage(target)

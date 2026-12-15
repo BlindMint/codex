@@ -21,4 +21,12 @@ class ComicReaderNavigationTest {
         assertNull(resolveComicTapTargetPage(currentPage = 175, totalPages = 176, isRtl = true, isLeftTap = true))
         assertNull(resolveComicTapTargetPage(currentPage = 0, totalPages = 176, isRtl = true, isLeftTap = false))
     }
+
+    @Test
+    fun `horizontal tap inversion swaps left and right tap actions in both LTR and RTL`() {
+        assertEquals(2, resolveComicTapTargetPage(currentPage = 1, totalPages = 176, isRtl = false, isLeftTap = true, invertHorizontal = true))
+        assertEquals(0, resolveComicTapTargetPage(currentPage = 1, totalPages = 176, isRtl = false, isLeftTap = false, invertHorizontal = true))
+        assertEquals(0, resolveComicTapTargetPage(currentPage = 1, totalPages = 176, isRtl = true, isLeftTap = true, invertHorizontal = true))
+        assertEquals(2, resolveComicTapTargetPage(currentPage = 1, totalPages = 176, isRtl = true, isLeftTap = false, invertHorizontal = true))
+    }
 }

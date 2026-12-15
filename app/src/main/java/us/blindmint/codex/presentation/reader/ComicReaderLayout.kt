@@ -9,6 +9,7 @@ package us.blindmint.codex.presentation.reader
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import androidx.collection.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,10 +37,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import us.blindmint.codex.data.parser.comic.ArchiveReader
 import us.blindmint.codex.data.util.CachedFileFactory
 import us.blindmint.codex.domain.library.book.Book
@@ -48,8 +51,19 @@ import us.blindmint.codex.presentation.core.components.common.StyledText
 import us.blindmint.codex.ui.main.MainModel
 import kotlin.math.min
 
-private const val MAX_CACHED_PAGES = 50
-private const val PREFETCH_PAGES = 5
+private const val COMIC_LOAD_TIMEOUT_MS = 30_000L
+private const val MAX_COMIC_CACHE_KB = 96 * 1024 // 96 MiB
+private const val MIN_COMIC_CACHE_KB = 16 * 1024 // 16 MiB
+private const val MAX_DECODE_DIMENSION_PX = 2560
+
+private fun computeComicSampleSize(width: Int, height: Int, maxDim: Int): Int {
+    if (width <= 0 || height <= 0) return 1
+    var sampleSize = 1
+    while (width / sampleSize > maxDim || height / sampleSize > maxDim) {
+        sampleSize *= 2
+    }
+    return sampleSize
+}
 
 @Composable
 fun ComicReaderLayout(
@@ -89,11 +103,11 @@ fun ComicReaderLayout(
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val loadedPages = remember {
-        object : LinkedHashMap<Int, Pair<ImageBitmap, Bitmap>>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Pair<ImageBitmap, Bitmap>>?): Boolean {
-                return false
-            }
+    val loadedPages = remember(book.id) {
+        val heapEighthKb = (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt()
+        val budgetKb = heapEighthKb.coerceIn(MIN_COMIC_CACHE_KB, MAX_COMIC_CACHE_KB)
+        object : LruCache<Int, Pair<ImageBitmap, Int>>(budgetKb) {
+            override fun sizeOf(key: Int, value: Pair<ImageBitmap, Int>): Int = value.second
         }
     }
 
@@ -101,26 +115,35 @@ fun ComicReaderLayout(
     val listState = rememberLazyListState()
 
     suspend fun loadPage(pageIndex: Int): ImageBitmap? {
-        loadedPages[pageIndex]?.first?.let { return it }
+        loadedPages.get(pageIndex)?.first?.let { return it }
 
         return loadMutex.withLock {
-            loadedPages[pageIndex]?.first?.let { return@withLock it }
+            loadedPages.get(pageIndex)?.first?.let { return@withLock it }
 
             try {
                 archiveHandle?.let { archive ->
-                    if (pageIndex < archive.entries.size) {
+                    if (pageIndex in 0 until archive.entries.size) {
                         val entry = archive.entries[pageIndex]
+                        val bytes = archive.getInputStream(entry)?.use { it.readBytes() }
+                            ?: return@withLock null
 
-                        archive.getInputStream(entry)?.use { input ->
-                            val options = BitmapFactory.Options().apply {
-                                inPreferredConfig = Bitmap.Config.ARGB_8888
-                            }
-                            val bitmap = BitmapFactory.decodeStream(input, null, options)
-                            if (bitmap != null) {
-                                val imageBitmap = bitmap.asImageBitmap()
-                                loadedPages[pageIndex] = imageBitmap to bitmap
-                                return@withLock imageBitmap
-                            }
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+
+                        val options = BitmapFactory.Options().apply {
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                            inSampleSize = computeComicSampleSize(
+                                bounds.outWidth,
+                                bounds.outHeight,
+                                MAX_DECODE_DIMENSION_PX
+                            )
+                        }
+                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                        if (bitmap != null) {
+                            val imageBitmap = bitmap.asImageBitmap()
+                            val sizeKb = (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+                            loadedPages.put(pageIndex, imageBitmap to sizeKb)
+                            return@withLock imageBitmap
                         }
                     }
                 }
@@ -135,46 +158,47 @@ fun ComicReaderLayout(
     LaunchedEffect(book.id) {
         isLoading = true
         errorMessage = null
-        loadedPages.values.forEach { it.second.recycle() }
-        loadedPages.clear()
+        loadedPages.evictAll()
         archiveHandle?.close()
         archiveHandle = null
         totalPages = 0
 
-        scope.launch {
-            kotlinx.coroutines.delay(10000)
-            if (isLoading) {
-                errorMessage = "Loading timed out after 10 seconds"
-                isLoading = false
-            }
-        }
-
         var archive: ArchiveReader.ArchiveHandle? = null
         try {
-            withContext(Dispatchers.IO) {
-                val cachedFile = CachedFileFactory.fromBook(context, book)
-                if (cachedFile == null) {
-                    errorMessage = "Failed to access comic file"
-                    return@withContext
-                }
+            withTimeout(COMIC_LOAD_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    val cachedFile = CachedFileFactory.fromBook(context, book)
+                    if (cachedFile == null) {
+                        errorMessage = "Failed to access comic file"
+                        return@withContext
+                    }
 
-                val archiveReader = ArchiveReader()
-                archive = archiveReader.openArchive(cachedFile)
+                    val archiveReader = ArchiveReader()
+                    val opened = archiveReader.openArchive(cachedFile)
+                    archive = opened
 
-                archiveHandle = archive
-                totalPages = archive.entries.size
-                onTotalPagesLoaded(archive.entries.size)
+                    archiveHandle = opened
+                    totalPages = opened.entries.size
+                    onTotalPagesLoaded(opened.entries.size)
 
-                for (i in 0 until min(3, archive.entries.size)) {
-                    loadPage(i)
+                    val startPage = initialPage.coerceIn(0, maxOf(0, opened.entries.size - 1))
+                    for (i in startPage until min(startPage + 3, opened.entries.size)) {
+                        loadPage(i)
+                    }
                 }
             }
+        } catch (e: TimeoutCancellationException) {
+            errorMessage = "Loading timed out"
+            archive?.close()
+            if (archiveHandle === archive) archiveHandle = null
         } catch (e: kotlinx.coroutines.CancellationException) {
             archive?.close()
+            if (archiveHandle === archive) archiveHandle = null
             throw e
         } catch (e: Exception) {
             errorMessage = "Failed to load comic: ${e.message}"
             archive?.close()
+            if (archiveHandle === archive) archiveHandle = null
         } finally {
             isLoading = false
             onLoadingComplete()
@@ -184,8 +208,8 @@ fun ComicReaderLayout(
     DisposableEffect(book.id) {
         onDispose {
             archiveHandle?.close()
-            loadedPages.values.forEach { it.second.recycle() }
-            loadedPages.clear()
+            archiveHandle = null
+            loadedPages.evictAll()
         }
     }
 
@@ -220,6 +244,8 @@ fun ComicReaderLayout(
                 readingDirection = comicReadingDirection,
                 readerMode = comicReaderMode,
                 comicScaleType = comicScaleType,
+                comicTapZone = comicTapZone,
+                comicInvertTaps = comicInvertTaps,
                 showMenu = showMenu,
                 showPageIndicator = showPageIndicator,
                 listState = listState,
