@@ -11,6 +11,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import us.blindmint.codex.data.local.dto.BookEntity
@@ -42,7 +43,7 @@ interface BookDao {
     suspend fun getAllFilePathsAndHashes(): List<FilePathHash>
 
     @Query("SELECT * FROM bookentity WHERE id=:id")
-    suspend fun findBookById(id: Int): BookEntity
+    suspend fun findBookById(id: Int): BookEntity?
 
     @Query("SELECT * FROM bookentity WHERE id IN (:ids)")
     suspend fun findBooksById(ids: List<Int>): List<BookEntity>
@@ -156,6 +157,12 @@ interface BookDao {
 
     @Query("UPDATE colorpresetentity SET isSelected = 1 WHERE id = :id")
     suspend fun selectPresetById(id: Int)
+
+    @Transaction
+    suspend fun selectPresetAtomically(id: Int) {
+        deselectAllPresets()
+        selectPresetById(id)
+    }
 
     @Query("UPDATE colorpresetentity SET `order` = :order WHERE id = :id")
     suspend fun updateColorPresetOrder(id: Int, order: Int)

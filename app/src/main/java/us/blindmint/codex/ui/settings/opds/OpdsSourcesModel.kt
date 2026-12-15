@@ -7,18 +7,20 @@
 package us.blindmint.codex.ui.settings.opds
 
 import android.app.Application
+import android.database.sqlite.SQLiteDatabase
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.Room
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import us.blindmint.codex.data.local.dto.OpdsSourceEntity
 import us.blindmint.codex.data.local.dto.OpdsSourceStatus
-import us.blindmint.codex.data.local.room.BookDatabase
-import us.blindmint.codex.data.local.room.DatabaseHelper
+import us.blindmint.codex.data.local.room.OpdsSourceDao
 import us.blindmint.codex.data.security.CredentialEncryptor
 import us.blindmint.codex.domain.repository.OpdsRepository
 import us.blindmint.codex.domain.storage.CodexDirectoryManager
@@ -30,34 +32,11 @@ import javax.inject.Inject
 @HiltViewModel
 class OpdsSourcesModel @Inject constructor(
     private val application: Application,
+    private val opdsSourceDao: OpdsSourceDao,
     private val opdsRepository: OpdsRepository,
     private val codexDirectoryManager: CodexDirectoryManager,
     private val refreshAllBooksFromOpdsSource: RefreshAllBooksFromOpdsSource
 ) : ViewModel() {
-
-    private val database: BookDatabase by lazy {
-        Room.databaseBuilder(
-            application,
-            BookDatabase::class.java,
-            "book_database"
-        ).addMigrations(
-            DatabaseHelper.MIGRATION_2_3,
-            DatabaseHelper.MIGRATION_4_5,
-            DatabaseHelper.MIGRATION_5_6,
-            DatabaseHelper.MIGRATION_10_11,
-            DatabaseHelper.MIGRATION_11_12,
-            DatabaseHelper.MIGRATION_12_13,
-            DatabaseHelper.MIGRATION_13_14,
-            DatabaseHelper.MIGRATION_17_18,
-            DatabaseHelper.MIGRATION_18_19,
-            DatabaseHelper.MIGRATION_19_20,
-            DatabaseHelper.MIGRATION_20_21,
-            DatabaseHelper.MIGRATION_21_22,
-            DatabaseHelper.MIGRATION_22_23
-        ).build()
-    }
-
-    private val opdsSourceDao = database.opdsSourceDao
 
     private val _state = MutableStateFlow(OpdsSourcesState())
     val state = _state.asStateFlow()
@@ -68,7 +47,86 @@ class OpdsSourcesModel @Inject constructor(
     }
 
     init {
-        loadOpdsSources()
+        viewModelScope.launch {
+            migrateLegacyOpdsDatabaseIfPresent()
+            loadOpdsSources()
+        }
+    }
+
+    /**
+     * One-time migration for users who previously saved OPDS sources in the legacy
+     * split-brain "book_database" SQLite file before unification into "book_db".
+     */
+    internal suspend fun migrateLegacyOpdsDatabaseIfPresent() = withContext(Dispatchers.IO) {
+        val legacyFile = application.getDatabasePath("book_database")
+        if (!legacyFile.exists()) return@withContext
+
+        try {
+            val legacySources = mutableListOf<OpdsSourceEntity>()
+            SQLiteDatabase.openDatabase(
+                legacyFile.path,
+                null,
+                SQLiteDatabase.OPEN_READONLY
+            ).use { legacyDb ->
+                val hasTable = legacyDb.rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='OpdsSourceEntity'",
+                    null
+                ).use { it.moveToFirst() }
+                if (!hasTable) return@use
+
+                val columns = mutableSetOf<String>()
+                legacyDb.rawQuery("PRAGMA table_info(`OpdsSourceEntity`)", null).use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) {
+                        if (nameIdx >= 0) columns.add(c.getString(nameIdx))
+                    }
+                }
+                if ("name" !in columns || "url" !in columns) return@use
+
+                legacyDb.rawQuery("SELECT * FROM `OpdsSourceEntity`", null).use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    val urlIdx = cursor.getColumnIndex("url")
+                    val userEncIdx = cursor.getColumnIndex("usernameEncrypted")
+                    val passEncIdx = cursor.getColumnIndex("passwordEncrypted")
+                    val enabledIdx = cursor.getColumnIndex("enabled")
+                    val lastSyncIdx = cursor.getColumnIndex("lastSync")
+                    val statusIdx = cursor.getColumnIndex("status")
+
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(nameIdx) ?: continue
+                        val url = cursor.getString(urlIdx) ?: continue
+                        val status = if (statusIdx >= 0 && !cursor.isNull(statusIdx)) {
+                            runCatching { OpdsSourceStatus.valueOf(cursor.getString(statusIdx)) }
+                                .getOrDefault(OpdsSourceStatus.UNKNOWN)
+                        } else OpdsSourceStatus.UNKNOWN
+
+                        legacySources.add(
+                            OpdsSourceEntity(
+                                id = 0,
+                                name = name,
+                                url = url,
+                                usernameEncrypted = if (userEncIdx >= 0 && !cursor.isNull(userEncIdx)) cursor.getString(userEncIdx) else null,
+                                passwordEncrypted = if (passEncIdx >= 0 && !cursor.isNull(passEncIdx)) cursor.getString(passEncIdx) else null,
+                                enabled = if (enabledIdx >= 0 && !cursor.isNull(enabledIdx)) cursor.getInt(enabledIdx) != 0 else true,
+                                lastSync = if (lastSyncIdx >= 0 && !cursor.isNull(lastSyncIdx)) cursor.getLong(lastSyncIdx) else 0L,
+                                status = status
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (legacySources.isNotEmpty()) {
+                val existingUrls = opdsSourceDao.getAllOpdsSources().map { it.url }.toSet()
+                legacySources
+                    .filter { it.url !in existingUrls }
+                    .forEach { opdsSourceDao.insertOpdsSource(it) }
+            }
+
+            application.deleteDatabase("book_database")
+        } catch (e: Exception) {
+            Log.e("OpdsSourcesModel", "Failed to migrate legacy book_database", e)
+        }
     }
 
     private fun loadOpdsSources() {

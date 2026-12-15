@@ -17,7 +17,7 @@ class ColorPresetMapperImpl @Inject constructor() : ColorPresetMapper {
         order: Int
     ): ColorPresetEntity {
         return ColorPresetEntity(
-            id = if (colorPreset.id != -1) colorPreset.id else Int.MAX_VALUE, // Use Int.MAX_VALUE to indicate new preset for auto-generation
+            id = if (colorPreset.id > 0) colorPreset.id else 0, // 0 instructs Room @PrimaryKey(autoGenerate = true) to generate a new ID
             name = colorPreset.name,
             backgroundColor = colorPreset.backgroundColor.value.toLong(),
             fontColor = colorPreset.fontColor.value.toLong(),

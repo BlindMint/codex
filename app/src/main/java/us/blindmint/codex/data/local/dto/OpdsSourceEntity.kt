@@ -26,8 +26,6 @@ data class OpdsSourceEntity(
     @PrimaryKey(true) val id: Int = 0,
     val name: String,
     val url: String,
-    @Deprecated("Use usernameEncrypted instead - credentials are encrypted at rest") val username: String? = null,
-    @Deprecated("Use passwordEncrypted instead - credentials are encrypted at rest") val password: String? = null,
     val usernameEncrypted: String? = null,
     val passwordEncrypted: String? = null,
     val enabled: Boolean = true,

@@ -33,8 +33,7 @@ class ColorPresetRepositoryImpl @Inject constructor(
     }
 
     override suspend fun selectColorPreset(colorPreset: ColorPreset) {
-        dao.deselectAllPresets()
-        dao.selectPresetById(colorPreset.id)
+        dao.selectPresetAtomically(colorPreset.id)
     }
 
     override suspend fun getColorPresets(): List<ColorPreset> {

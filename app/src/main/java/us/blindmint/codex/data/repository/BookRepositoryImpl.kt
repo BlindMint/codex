@@ -211,7 +211,11 @@ class BookRepositoryImpl @Inject constructor(
 
         Log.d("SPEED_READER_GET_TEXT", "[TEXT CACHE MISS] Text not in cache, parsing file...")
         val book = database.findBookById(bookId)
-        Log.d("SPEED_READER_GET_TEXT", "[TEXT CACHE MISS]   book.title=${book?.title}")
+        if (book == null) {
+            Log.e("SPEED_READER_GET_TEXT", "[TEXT CACHE MISS] Book [$bookId] not found in database")
+            return emptyList()
+        }
+        Log.d("SPEED_READER_GET_TEXT", "[TEXT CACHE MISS]   book.title=${book.title}")
         val cachedFile = getCachedFile(book)
 
         if (cachedFile == null || !cachedFile.canAccess()) {
@@ -309,7 +313,7 @@ class BookRepositoryImpl @Inject constructor(
      * Update book without cover image.
      */
     override suspend fun updateBook(book: Book) {
-        val entity = database.findBookById(book.id)
+        val entity = database.findBookById(book.id) ?: return
         database.updateBooks(
             listOf(
                 bookMapper.toBookEntity(
@@ -322,7 +326,7 @@ class BookRepositoryImpl @Inject constructor(
     }
 
     override suspend fun replaceCover(bookId: Int, cover: Bitmap): Uri? {
-        val entity = database.findBookById(bookId)
+        val entity = database.findBookById(bookId) ?: return null
         val newUri = saveCover(cover) ?: return null
 
         return try {
@@ -386,17 +390,11 @@ class BookRepositoryImpl @Inject constructor(
     }
 
     override suspend fun updateNormalReaderProgress(bookId: Int, scrollIndex: Int, scrollOffset: Int, progress: Float) {
-        Log.d("NORMAL_READER_DB", "Updating normal reader progress: bookId=$bookId, scrollIndex=$scrollIndex, scrollOffset=$scrollOffset, progress=$progress")
         database.updateNormalReaderProgress(bookId, scrollIndex, scrollOffset, progress)
-        val updatedBook = database.findBookById(bookId)
-        Log.d("NORMAL_READER_DB", "After update, scrollIndex=${updatedBook?.scrollIndex}, scrollOffset=${updatedBook?.scrollOffset}, progress=${updatedBook?.progress}")
     }
 
     override suspend fun updateComicPdfProgress(bookId: Int, lastPageRead: Int, progress: Float) {
-        Log.d("COMIC_PDF_PROGRESS", "Updating comic/PDF progress: bookId=$bookId, lastPageRead=$lastPageRead, progress=$progress")
         database.updateComicPdfProgress(bookId, lastPageRead, progress)
-        val updatedBook = database.findBookById(bookId)
-        Log.d("COMIC_PDF_PROGRESS", "After update, lastPageRead=${updatedBook?.lastPageRead}, progress=${updatedBook?.progress}")
     }
 
     override suspend fun markSpeedReaderOpened(bookId: Int) {
