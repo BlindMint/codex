@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,8 +59,12 @@ fun ReaderBottomBarComicSlider(
 
     if (totalPages <= 0) return
 
-    var sliderDragValue by remember { mutableIntStateOf(currentPage) }
-    val interactionSource = remember { MutableInteractionSource() }
+    val layoutDirection = remember(comicReadingDirection) {
+        if (comicReadingDirection == "RTL") LayoutDirection.Rtl else LayoutDirection.Ltr
+    }
+
+    var sliderDragValue by remember(layoutDirection) { mutableIntStateOf(currentPage) }
+    val interactionSource = remember(layoutDirection) { MutableInteractionSource() }
     val isDragged by interactionSource.collectIsDraggedAsState()
 
     val sliderValue = if (isDragged) sliderDragValue else currentPage
@@ -99,37 +104,35 @@ fun ReaderBottomBarComicSlider(
             Spacer(Modifier.height(progressBarPadding))
         }
 
-        // Slider
-        val layoutDirection = remember(comicReadingDirection) {
-            if (comicReadingDirection == "RTL") LayoutDirection.Rtl else LayoutDirection.Ltr
-        }
-
+        // Slider — key on layoutDirection so Material3 SliderState recreates with the updated RTL/LTR direction immediately.
         CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
-            Slider(
-                value = sliderValue,
-                valueRange = 0..totalPages - 1,
-                enabled = !lockMenu,
-                interactionSource = interactionSource,
-                onValueChange = { newValue ->
-                    sliderDragValue = newValue
-                },
-                onValueChangeFinished = {
-                    val newPage = sliderDragValue
-                    Log.d(BUG_TAG, "[S3] Slider onValueChangeFinished: newPage=$newPage, currentPage=$currentPage, sliderValue=$sliderDragValue")
-                    if (newPage != currentPage) {
-                        Log.d(BUG_TAG, "[S3] >>> Slider calling onPageSelected($newPage)")
-                        onPageSelected(newPage)
-                    } else {
-                        Log.d(BUG_TAG, "[S3] Slider skipping (same page)")
-                    }
-                },
-                colors = SliderDefaults.colors(
-                    inactiveTrackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
-                    disabledActiveTrackColor = MaterialTheme.colorScheme.primary,
-                    disabledThumbColor = MaterialTheme.colorScheme.primary,
-                    disabledInactiveTrackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
+            key(layoutDirection) {
+                Slider(
+                    value = sliderValue,
+                    valueRange = 0..totalPages - 1,
+                    enabled = !lockMenu,
+                    interactionSource = interactionSource,
+                    onValueChange = { newValue ->
+                        sliderDragValue = newValue
+                    },
+                    onValueChangeFinished = {
+                        val newPage = sliderDragValue
+                        Log.d(BUG_TAG, "[S3] Slider onValueChangeFinished: newPage=$newPage, currentPage=$currentPage, sliderValue=$sliderDragValue")
+                        if (newPage != currentPage) {
+                            Log.d(BUG_TAG, "[S3] >>> Slider calling onPageSelected($newPage)")
+                            onPageSelected(newPage)
+                        } else {
+                            Log.d(BUG_TAG, "[S3] Slider skipping (same page)")
+                        }
+                    },
+                    colors = SliderDefaults.colors(
+                        inactiveTrackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
+                        disabledActiveTrackColor = MaterialTheme.colorScheme.primary,
+                        disabledThumbColor = MaterialTheme.colorScheme.primary,
+                        disabledInactiveTrackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
+                    )
                 )
-            )
+            }
         }
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -150,6 +151,22 @@ private suspend fun PointerInputScope.detectCenterTapNonConsuming(
     }
 }
 
+internal fun resolveComicTapTargetPage(
+    currentPage: Int,
+    totalPages: Int,
+    isRtl: Boolean,
+    isLeftTap: Boolean
+): Int? {
+    if (totalPages <= 0) return null
+    val delta = when {
+        isLeftTap && isRtl -> 1
+        isLeftTap && !isRtl -> -1
+        !isLeftTap && isRtl -> -1
+        else -> 1
+    }
+    return (currentPage + delta).takeIf { it in 0 until totalPages }
+}
+
 @OptIn(FlowPreview::class)
 @Composable
 fun ComicReaderDisplay(
@@ -216,16 +233,8 @@ fun ComicReaderDisplay(
         null
     }
 
-    val mapLogicalToPhysicalPage = { logicalPage: Int ->
-        if (isRTL && !isVertical && totalPages > 0) totalPages - 1 - logicalPage else logicalPage
-    }
-
-    val mapPhysicalToLogicalPage = { physicalPage: Int ->
-        if (isRTL && !isVertical && totalPages > 0) totalPages - 1 - physicalPage else physicalPage
-    }
-
     val pagerState = rememberPagerState(
-        initialPage = 0,
+        initialPage = initialPage.coerceIn(0, maxOf(0, totalPages - 1)),
         pageCount = { maxOf(1, totalPages) }
     )
 
@@ -235,23 +244,25 @@ fun ComicReaderDisplay(
     var verticalOffsetX by remember { mutableFloatStateOf(0f) }
     var verticalOffsetY by remember { mutableFloatStateOf(0f) }
 
-    var storedLogicalPage by remember { mutableIntStateOf(0) }
+    var storedLogicalPage by remember { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
     var programmaticScrollTarget by remember { mutableIntStateOf(-1) }
+    var isRestoringPagerScroll by remember { mutableStateOf(false) }
+    val latestCurrentPage by rememberUpdatedState(currentPage)
 
     LaunchedEffect(currentPage) {
         storedLogicalPage = currentPage
     }
 
-    LaunchedEffect(readingDirection, totalPages) {
+    LaunchedEffect(isVertical, totalPages) {
         if (totalPages > 0 && storedLogicalPage >= 0) {
-            val targetPhysicalPage = mapLogicalToPhysicalPage(storedLogicalPage)
+            val targetPage = storedLogicalPage.coerceIn(0, totalPages - 1)
             if (isVertical) {
                 val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
                 val firstVisibleIndex = visibleItems.firstOrNull()?.index
-                val isAlreadyAtTop = firstVisibleIndex == targetPhysicalPage
+                val isAlreadyAtTop = firstVisibleIndex == targetPage
                 if (!isAlreadyAtTop) {
-                    programmaticScrollTarget = targetPhysicalPage
-                    lazyListState.scrollToItem(targetPhysicalPage)
+                    programmaticScrollTarget = targetPage
+                    lazyListState.scrollToItem(targetPage)
                     launch {
                         kotlinx.coroutines.delay(100)
                         programmaticScrollTarget = -1
@@ -266,7 +277,14 @@ fun ComicReaderDisplay(
                 } catch (e: Exception) {
                 }
             } else {
-                pagerState.scrollToPage(targetPhysicalPage)
+                if (pagerState.currentPage != targetPage) {
+                    isRestoringPagerScroll = true
+                    try {
+                        pagerState.scrollToPage(targetPage)
+                    } finally {
+                        isRestoringPagerScroll = false
+                    }
+                }
                 if (pagerState.isScrollInProgress) {
                     try {
                         kotlinx.coroutines.flow.flow {
@@ -282,44 +300,45 @@ fun ComicReaderDisplay(
         }
     }
 
-    suspend fun prefetchPages(currentPage: Int) {
-        val physicalPage = mapLogicalToPhysicalPage(currentPage)
+    suspend fun prefetchPages(page: Int) {
         for (offset in -PREFETCH_PAGES..PREFETCH_PAGES) {
-            val targetPage = physicalPage + offset
+            val targetPage = page + offset
             if (targetPage in 0 until totalPages) {
                 withContext(Dispatchers.IO) {
-                    loadPage(mapPhysicalToLogicalPage(targetPage))
+                    loadPage(targetPage)
                 }
             }
         }
     }
 
-    LaunchedEffect(pagerState, isRTL, isVertical) {
-        snapshotFlow { pagerState.currentPage to pagerState.isScrollInProgress }
+    LaunchedEffect(pagerState, isVertical) {
+        snapshotFlow { pagerState.currentPage to isRestoringPagerScroll }
             .debounce(50)
-            .collect { (physicalPage, _) ->
-                if (!isVertical && totalPages > 0) {
-                    val logicalPage = mapPhysicalToLogicalPage(physicalPage)
-                    onPageChanged(logicalPage)
-                    prefetchPages(logicalPage)
+            .collect { (page, restoring) ->
+                if (!isVertical && !restoring && totalPages > 0) {
+                    if (page != latestCurrentPage) {
+                        onPageChanged(page)
+                    }
+                    prefetchPages(page)
                 }
             }
     }
 
-    LaunchedEffect(lazyListState, isRTL, isVertical) {
+    LaunchedEffect(lazyListState, isVertical) {
         snapshotFlow { 
             lazyListState.firstVisibleItemIndex to programmaticScrollTarget
         }
             .debounce(500)
-            .collect { (physicalIndex, scrollTarget) ->
+            .collect { (pageIndex, scrollTarget) ->
                 if (isVertical && totalPages > 0) {
-                    if (scrollTarget == -1 || scrollTarget == physicalIndex) {
-                        val logicalPage = mapPhysicalToLogicalPage(physicalIndex)
-                        Log.d(SLIDER_TAG, "[\u2190 snapshotFlow] emitting onPageChanged($logicalPage) physicalIndex=$physicalIndex scrollTarget=$scrollTarget")
-                        onPageChanged(logicalPage)
-                        prefetchPages(logicalPage)
+                    if (scrollTarget == -1 || scrollTarget == pageIndex) {
+                        Log.d(SLIDER_TAG, "[\u2190 snapshotFlow] emitting onPageChanged($pageIndex) pageIndex=$pageIndex scrollTarget=$scrollTarget")
+                        if (pageIndex != latestCurrentPage) {
+                            onPageChanged(pageIndex)
+                        }
+                        prefetchPages(pageIndex)
                     } else {
-                        Log.d(SLIDER_TAG, "[\u2190 snapshotFlow] SKIPPED: physicalIndex=$physicalIndex scrollTarget=$scrollTarget")
+                        Log.d(SLIDER_TAG, "[\u2190 snapshotFlow] SKIPPED: pageIndex=$pageIndex scrollTarget=$scrollTarget")
                     }
                 }
             }
@@ -338,39 +357,37 @@ fun ComicReaderDisplay(
             .background(backgroundColor)
     ) {
         if (totalPages > 0) {
-            LaunchedEffect(totalPages) {
-                if (initialPage in 0 until totalPages) {
-                    val targetPhysicalPage = mapLogicalToPhysicalPage(initialPage)
-                    pagerState.scrollToPage(targetPhysicalPage)
-                }
-            }
-
-            LaunchedEffect(currentPage, totalPages, isRTL) {
+            LaunchedEffect(currentPage, totalPages, isVertical) {
                 Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] fired: currentPage=$currentPage, totalPages=$totalPages, isRTL=$isRTL, isVertical=$isVertical")
                 if (currentPage in 0 until totalPages && totalPages > 0) {
-                    val targetPhysicalPage = mapLogicalToPhysicalPage(currentPage)
+                    val targetPage = currentPage
 
                     if (!isVertical) {
-                        if (pagerState.currentPage != targetPhysicalPage) {
-                            Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] PAGER scroll to $targetPhysicalPage")
-                            pagerState.scrollToPage(targetPhysicalPage)
+                        if (pagerState.currentPage != targetPage) {
+                            Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] PAGER scroll to $targetPage")
+                            isRestoringPagerScroll = true
+                            try {
+                                pagerState.scrollToPage(targetPage)
+                            } finally {
+                                isRestoringPagerScroll = false
+                            }
                         }
                     } else {
                         val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
                         val firstVisibleIndex = visibleItems.firstOrNull()?.index
                         val lastMeasuredIndex = visibleItems.lastOrNull()?.index ?: -1
-                        val isAlreadyAtTop = firstVisibleIndex == targetPhysicalPage
-                        Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: targetPhysicalPage=$targetPhysicalPage, firstVisibleIndex=$firstVisibleIndex, lastMeasuredIndex=$lastMeasuredIndex, isAlreadyAtTop=$isAlreadyAtTop")
+                        val isAlreadyAtTop = firstVisibleIndex == targetPage
+                        Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: targetPage=$targetPage, firstVisibleIndex=$firstVisibleIndex, lastMeasuredIndex=$lastMeasuredIndex, isAlreadyAtTop=$isAlreadyAtTop")
                         if (!isAlreadyAtTop) {
-                            programmaticScrollTarget = targetPhysicalPage
-                            if (lastMeasuredIndex < targetPhysicalPage) {
+                            programmaticScrollTarget = targetPage
+                            if (lastMeasuredIndex < targetPage) {
                                 Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: target not measured yet, pre-scrolling to $lastMeasuredIndex first")
                                 lazyListState.scrollToItem(lastMeasuredIndex)
                             }
                             kotlinx.coroutines.delay(200)
                             val currentLastMeasured = lazyListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                            Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: scrollToItem($targetPhysicalPage) (lastMeasuredNow=$currentLastMeasured)")
-                            lazyListState.scrollToItem(targetPhysicalPage)
+                            Log.d(SLIDER_TAG, "[\u2B06 LaunchedEffect] VERTICAL: scrollToItem($targetPage) (lastMeasuredNow=$currentLastMeasured)")
+                            lazyListState.scrollToItem(targetPage)
                             launch {
                                 kotlinx.coroutines.delay(200)
                                 programmaticScrollTarget = -1
@@ -386,6 +403,7 @@ fun ComicReaderDisplay(
                 if (!isVertical) {
                     HorizontalPager(
                         state = pagerState,
+                        reverseLayout = isRTL,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             top = (WindowInsets.displayCutout.asPaddingValues()
@@ -395,8 +413,7 @@ fun ComicReaderDisplay(
                                 .calculateBottomPadding())
                                 .coerceAtLeast(18.dp),
                         )
-                    ) { physicalPage ->
-                        val logicalPage = mapPhysicalToLogicalPage(physicalPage)
+                    ) { logicalPage ->
                         var pageImage by remember(logicalPage) { mutableStateOf<ImageBitmap?>(null) }
 
                         LaunchedEffect(logicalPage) {
@@ -410,7 +427,7 @@ fun ComicReaderDisplay(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(showMenu, listState) {
+                                .pointerInput(showMenu, listState, isRTL, totalPages) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         if (listState.isScrollInProgress) return@awaitEachGesture
@@ -442,17 +459,27 @@ fun ComicReaderDisplay(
                                             } else {
                                                 when {
                                                     upPos.x < width * 0.2f -> {
-                                                        scope.launch {
-                                                            if (pagerState.currentPage > 0) {
-                                                                pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                                                        resolveComicTapTargetPage(
+                                                            currentPage = pagerState.currentPage,
+                                                            totalPages = totalPages,
+                                                            isRtl = isRTL,
+                                                            isLeftTap = true
+                                                        )?.let { target ->
+                                                            scope.launch {
+                                                                pagerState.animateScrollToPage(target)
                                                             }
                                                         }
                                                     }
 
                                                     upPos.x > width * 0.8f -> {
-                                                        scope.launch {
-                                                            if (pagerState.currentPage < totalPages - 1) {
-                                                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                                        resolveComicTapTargetPage(
+                                                            currentPage = pagerState.currentPage,
+                                                            totalPages = totalPages,
+                                                            isRtl = isRTL,
+                                                            isLeftTap = false
+                                                        )?.let { target ->
+                                                            scope.launch {
+                                                                pagerState.animateScrollToPage(target)
                                                             }
                                                         }
                                                     }
@@ -537,8 +564,7 @@ fun ComicReaderDisplay(
                             itemsIndexed(
                                 (0 until totalPages).toList(),
                                 key = { _, page -> page }
-                            ) { _, physicalPage ->
-                                val logicalPage = mapPhysicalToLogicalPage(physicalPage)
+                            ) { _, logicalPage ->
                                 var pageImage by remember(logicalPage) { mutableStateOf<ImageBitmap?>(null) }
 
                                 LaunchedEffect(logicalPage) {
