@@ -14,12 +14,10 @@ fun provideExtensions() = listOf(
     ".html",
     ".htm",
     ".md",
+    ".fodt",
     ".cbr",
     ".cbz",
-    ".cb7",
-
-    ".opf",
-    ".xml" // For OPDS feeds
+    ".cb7"
 )
 
 fun provideImageExtensions() = listOf(

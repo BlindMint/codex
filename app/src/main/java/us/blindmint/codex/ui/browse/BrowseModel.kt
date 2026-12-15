@@ -331,8 +331,17 @@ class BrowseModel @Inject constructor(
                         return@mapNotNull null
                     }.ifEmpty { return@launch }
 
-                    for (book in booksToInsert) {
-                        bookRepository.insertBook(book.bookWithCover!!)
+                    withContext(Dispatchers.IO) {
+                        val existingPaths = bookRepository.getAllFilePathsAndHashes()
+                            .map { it.first.lowercase() }
+                            .toMutableSet()
+                        for (book in booksToInsert) {
+                            val bookWithCover = book.bookWithCover ?: continue
+                            val pathKey = bookWithCover.book.filePath.lowercase()
+                            if (existingPaths.add(pathKey)) {
+                                bookRepository.insertBook(bookWithCover)
+                            }
+                        }
                     }
 
                     LibraryScreen.refreshListChannel.trySend(0)

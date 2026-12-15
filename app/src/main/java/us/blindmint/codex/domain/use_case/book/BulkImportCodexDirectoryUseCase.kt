@@ -3,7 +3,10 @@ package us.blindmint.codex.domain.use_case.book
 import android.app.Application
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import us.blindmint.codex.data.parser.FileParser
 import us.blindmint.codex.data.parser.opf.OpfParser
@@ -51,7 +54,9 @@ class BulkImportCodexDirectoryUseCase @Inject constructor(
 
         Log.i(BULK_IMPORT_CODEX, "Downloads directory: ${downloadsDir.uri}")
         val supportedExtensions = provideExtensions()
-        val existingPaths = bookRepository.getBooks("").map { it.filePath }
+        val existingPaths = bookRepository.getAllFilePathsAndHashes()
+            .map { it.first.lowercase() }
+            .toMutableSet()
         Log.i(BULK_IMPORT_CODEX, "Found ${existingPaths.size} existing books")
 
         var importedCount = 0
@@ -86,7 +91,8 @@ class BulkImportCodexDirectoryUseCase @Inject constructor(
         }
 
         allBookFolders.forEachIndexed { index, folder ->
-            val result = processBookFolder(
+            currentCoroutineContext().ensureActive()
+            val folderImported = processBookFolder(
                 folder = folder,
                 supportedExtensions = supportedExtensions,
                 existingPaths = existingPaths,
@@ -95,9 +101,9 @@ class BulkImportCodexDirectoryUseCase @Inject constructor(
                 }
             )
 
-            if (result != null) {
-                importedCount++
-                Log.i(BULK_IMPORT_CODEX, "Imported: ${folder.name}")
+            if (folderImported > 0) {
+                importedCount += folderImported
+                Log.i(BULK_IMPORT_CODEX, "Imported $folderImported book(s) from: ${folder.name}")
             } else {
                 Log.d(BULK_IMPORT_CODEX, "No book imported from: ${folder.name}")
             }
@@ -110,15 +116,15 @@ class BulkImportCodexDirectoryUseCase @Inject constructor(
     private suspend fun processBookFolder(
         folder: DocumentFile,
         supportedExtensions: List<String>,
-        existingPaths: List<String>,
+        existingPaths: MutableSet<String>,
         onProgress: (String) -> Unit
-    ): us.blindmint.codex.domain.library.book.BookWithCover? {
+    ): Int {
         Log.d(BULK_IMPORT_CODEX, "Processing folder: ${folder.name}")
 
         val folderFiles = folder.listFiles()
-        if (folderFiles.isNullOrEmpty()) {
+        if (folderFiles.isEmpty()) {
             Log.d(BULK_IMPORT_CODEX, "Folder is empty: ${folder.name}")
-            return null
+            return 0
         }
 
         val opfFile = folderFiles.firstOrNull { it.name?.endsWith(".opf", ignoreCase = true) == true }
@@ -131,72 +137,74 @@ class BulkImportCodexDirectoryUseCase @Inject constructor(
 
         if (bookFiles.isEmpty()) {
             Log.d(BULK_IMPORT_CODEX, "No book files in: ${folder.name}")
-            return null
+            return 0
         }
 
-        val bookFile = bookFiles.first()
-        val bookUriString = bookFile.uri.toString()
+        var importedInFolder = 0
+        for (bookFile in bookFiles) {
+            currentCoroutineContext().ensureActive()
+            val bookUriString = bookFile.uri.toString()
+            val normalizedUri = bookUriString.lowercase()
+            if (normalizedUri in existingPaths) {
+                Log.d(BULK_IMPORT_CODEX, "Book already exists: ${bookFile.name}")
+                continue
+            }
 
-        val alreadyExists = existingPaths.any { existingPath ->
-            existingPath.equals(bookUriString, ignoreCase = true)
-        }
+            onProgress(bookFile.name ?: folder.name ?: "Unknown")
 
-        if (alreadyExists) {
-            Log.d(BULK_IMPORT_CODEX, "Book already exists: ${bookFile.name}")
-            return null
-        }
-
-        onProgress(folder.name ?: "Unknown")
-
-        return try {
-            val cachedFile = CachedFile(
-                context = application,
-                uri = bookFile.uri,
-                builder = CachedFileCompat.build(
-                    name = bookFile.name ?: "unknown",
-                    path = bookFile.uri.toString(),
-                    isDirectory = false
+            try {
+                val cachedFile = CachedFile(
+                    context = application,
+                    uri = bookFile.uri,
+                    builder = CachedFileCompat.build(
+                        name = bookFile.name ?: "unknown",
+                        path = bookUriString,
+                        isDirectory = false
+                    )
                 )
-            )
 
-            val parsedBook = fileParser.parse(cachedFile)
-            if (parsedBook == null) {
-                Log.w(BULK_IMPORT_CODEX, "Failed to parse: ${bookFile.name}")
-                return null
-            }
-
-            var finalBook = parsedBook.book
-            var finalCover = parsedBook.coverImage
-
-            if (opfFile != null) {
-                try {
-                    val opfMetadata = opfParser.parse(opfFile)
-                    if (opfMetadata != null) {
-                        finalBook = mergeOpfMetadata(finalBook, opfMetadata)
-                        finalCover = opfParser.loadCoverImage(folder, opfMetadata.coverPath)
-                            ?: finalCover
-                    }
-                } catch (e: Exception) {
-                    Log.w(BULK_IMPORT_CODEX, "Failed to parse OPF: ${opfFile.name}", e)
+                val parsedBook = fileParser.parse(cachedFile)
+                if (parsedBook == null) {
+                    Log.w(BULK_IMPORT_CODEX, "Failed to parse: ${bookFile.name}")
+                    continue
                 }
+
+                var finalBook = parsedBook.book
+                var finalCover = parsedBook.coverImage
+
+                if (opfFile != null) {
+                    try {
+                        val opfMetadata = opfParser.parse(opfFile)
+                        if (opfMetadata != null) {
+                            finalBook = mergeOpfMetadata(finalBook, opfMetadata)
+                            finalCover = opfParser.loadCoverImage(folder, opfMetadata.coverPath)
+                                ?: finalCover
+                        }
+                    } catch (e: Exception) {
+                        Log.w(BULK_IMPORT_CODEX, "Failed to parse OPF: ${opfFile.name}", e)
+                    }
+                }
+
+                finalBook = finalBook.copy(
+                    source = BookSource.OPDS,
+                    category = us.blindmint.codex.domain.library.category.Category.READING
+                )
+
+                val bookWithCover = us.blindmint.codex.domain.library.book.BookWithCover(
+                    book = finalBook,
+                    coverImage = finalCover
+                )
+
+                insertBook.execute(bookWithCover)
+                existingPaths.add(normalizedUri)
+                importedInFolder++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(BULK_IMPORT_CODEX, "Error processing ${bookFile.name}", e)
             }
-
-            finalBook = finalBook.copy(
-                source = BookSource.OPDS,
-                category = us.blindmint.codex.domain.library.category.Category.READING
-            )
-
-            val bookWithCover = us.blindmint.codex.domain.library.book.BookWithCover(
-                book = finalBook,
-                coverImage = finalCover
-            )
-
-            insertBook.execute(bookWithCover)
-            bookWithCover
-        } catch (e: Exception) {
-            Log.e(BULK_IMPORT_CODEX, "Error processing ${bookFile.name}", e)
-            null
         }
+        return importedInFolder
     }
 
     private fun mergeOpfMetadata(

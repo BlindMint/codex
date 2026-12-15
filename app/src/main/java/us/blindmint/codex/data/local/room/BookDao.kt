@@ -26,10 +26,10 @@ import us.blindmint.codex.data.local.dto.HistoryEntity
 interface BookDao {
 
     /* ------ BookEntity ------------------------ */
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBook(
         book: BookEntity
-    )
+    ): Long
 
     @Query("SELECT * FROM bookentity")
     suspend fun getAllBooks(): List<BookEntity>

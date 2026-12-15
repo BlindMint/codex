@@ -78,8 +78,10 @@ class FileSystemRepositoryImpl @Inject constructor(
                 }
             }
 
-            // Third: Ensuring that a file is not added already (O(1) lookup)
-            if (existingPathsSet.contains(path.lowercase())) return false
+            // Third: Ensuring that a file is not added already (O(1) lookup against URI or path)
+            if (existingPathsSet.contains(uri.toString().lowercase()) ||
+                existingPathsSet.contains(path.lowercase())
+            ) return false
 
             return true
         }
@@ -100,11 +102,12 @@ class FileSystemRepositoryImpl @Inject constructor(
                 storage
             }.let { storages ->
                 storages.filter { storage ->
+                    val normalizedStorage = storage.path.trimEnd('/')
                     storages.none {
-                        it.path != storage.path && storage.path.startsWith(
-                            it.path,
-                            ignoreCase = true
-                        )
+                        val normalizedOther = it.path.trimEnd('/')
+                        normalizedOther.isNotEmpty() &&
+                            !normalizedOther.equals(normalizedStorage, ignoreCase = true) &&
+                            normalizedStorage.startsWith("$normalizedOther/", ignoreCase = true)
                     }
                 }
             }

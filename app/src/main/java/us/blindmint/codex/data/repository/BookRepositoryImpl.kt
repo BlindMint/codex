@@ -263,6 +263,11 @@ class BookRepositoryImpl @Inject constructor(
     ) {
         Log.i(INSERT_BOOK, "Inserting ${bookWithCover.book.title}.")
 
+        if (database.findBookByFilePath(bookWithCover.book.filePath) != null) {
+            Log.i(INSERT_BOOK, "Skipping duplicate book for existing path: ${bookWithCover.book.filePath}")
+            return
+        }
+
         val coverUri = bookWithCover.coverImage?.let { saveCover(it) }
 
         // Check for existing progress history
@@ -283,7 +288,13 @@ class BookRepositoryImpl @Inject constructor(
         )
 
         val bookToInsert = bookMapper.toBookEntity(updatedBook)
-        database.insertBook(bookToInsert)
+        val insertedRowId = database.insertBook(bookToInsert)
+        if (insertedRowId == -1L) {
+            // Concurrent insert already added this filePath; clean up unused cover file
+            coverUri?.toString()?.let(::managedCoverFile)?.delete()
+            Log.i(INSERT_BOOK, "Ignored duplicate insert for path: ${bookWithCover.book.filePath}")
+            return
+        }
 
         // Clean up progress history after successful restoration
         if (existingProgress != null) {
