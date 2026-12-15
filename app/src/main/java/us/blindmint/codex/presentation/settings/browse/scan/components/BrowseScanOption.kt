@@ -336,31 +336,33 @@ fun BrowseScanOption() {
                         when (option) {
                             FolderRemovalOption.RemoveBooks -> {
                                 val uriToRemove = folderToRemove!!.uri
-                                coroutineScope.launch {
-                                    settingsModel.onEvent(
-                                        SettingsEvent.OnRemoveFolder(
-                                            uri = uriToRemove,
-                                            removeBooks = true
-                                        )
+                                settingsModel.onEvent(
+                                    SettingsEvent.OnRemoveFolder(
+                                        uri = uriToRemove,
+                                        removeBooks = true,
+                                        onComplete = {
+                                            coroutineScope.launch {
+                                                persistedUriPermissions = getPersistedUriPermissions()
+                                            }
+                                            BrowseScreen.refreshListChannel.trySend(Unit)
+                                        }
                                     )
-                                    delay(300)
-                                    persistedUriPermissions = getPersistedUriPermissions()
-                                }
-                                BrowseScreen.refreshListChannel.trySend(Unit)
+                                )
                             }
                             FolderRemovalOption.KeepBooks -> {
                                 val uriToRemove = folderToRemove!!.uri
-                                coroutineScope.launch {
-                                    settingsModel.onEvent(
-                                        SettingsEvent.OnRemoveFolder(
-                                            uri = uriToRemove,
-                                            removeBooks = false
-                                        )
+                                settingsModel.onEvent(
+                                    SettingsEvent.OnRemoveFolder(
+                                        uri = uriToRemove,
+                                        removeBooks = false,
+                                        onComplete = {
+                                            coroutineScope.launch {
+                                                persistedUriPermissions = getPersistedUriPermissions()
+                                            }
+                                            BrowseScreen.refreshListChannel.trySend(Unit)
+                                        }
                                     )
-                                    delay(300)
-                                    persistedUriPermissions = getPersistedUriPermissions()
-                                }
-                                BrowseScreen.refreshListChannel.trySend(Unit)
+                                )
                             }
                             FolderRemovalOption.Cancel -> {
                             }

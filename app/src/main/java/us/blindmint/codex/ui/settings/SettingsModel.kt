@@ -7,6 +7,7 @@
 package us.blindmint.codex.ui.settings
 
 import android.app.Application
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -24,6 +25,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import us.blindmint.codex.R
 import us.blindmint.codex.domain.reader.ColorPreset
+import us.blindmint.codex.domain.ui.DarkTheme
 import us.blindmint.codex.domain.use_case.book.AutoImportCodexBooksUseCase
 import us.blindmint.codex.domain.use_case.book.BulkImportBooksFromFolder
 import us.blindmint.codex.domain.use_case.book.BulkImportProgress
@@ -80,25 +82,26 @@ class SettingsModel @Inject constructor(
             var colorPresets = colorPresetRepository.getColorPresets()
 
             if (colorPresets.isEmpty()) {
-                // Create both Light and Dark presets
+                // Create default presets
                 val defaultPresets = provideDefaultColorPresets()
                 defaultPresets.forEach { preset ->
                     colorPresetRepository.updateColorPreset(preset)
                 }
-                colorPresets = colorPresetRepository.getColorPresets()
 
                 // Reset auto-selection flag for fresh installation
                 dataStoreRepository.putDataToDataStore(DataStoreConstants.AUTO_COLOR_PRESET_SELECTED, false)
 
                 syncThemePreset()
+                // Reload AFTER syncThemePreset so we don't overwrite the synced Theme preset below
+                colorPresets = colorPresetRepository.getColorPresets()
             } else {
                 val hasThemePreset = colorPresets.any { it.name == "Theme" }
                 if (!hasThemePreset) {
                     val defaultPresets = provideDefaultColorPresets()
                     val themePreset = defaultPresets.first { it.name == "Theme" }
                     colorPresetRepository.updateColorPreset(themePreset)
-                    colorPresets = colorPresetRepository.getColorPresets()
                     syncThemePreset()
+                    colorPresets = colorPresetRepository.getColorPresets()
                 }
             }
 
@@ -135,23 +138,17 @@ class SettingsModel @Inject constructor(
 
     private suspend fun syncThemePreset(
         isSystemInDarkMode: Boolean? = null,
-        forcedIsDarkTheme: Boolean? = null
+        overrideDarkTheme: DarkTheme? = null
     ) {
-        val themePreset = colorPresetRepository.getColorPresets()
-            .find { it.name == "Theme" } ?: return
+        val allPresets = colorPresetRepository.getColorPresets()
+        val themePreset = allPresets.find { it.name == "Theme" } ?: return
 
         val settings = dataStoreRepository.getAllSettings()
-
-        val isDarkTheme = if (forcedIsDarkTheme != null) {
-            forcedIsDarkTheme
-        } else {
-            when {
-                settings.darkTheme.name == "DARK" -> true
-                settings.darkTheme.name == "OFF" -> false
-                settings.darkTheme.name == "FOLLOW_SYSTEM" -> isSystemInDarkMode ?: true
-                else -> false
-            }
-        }
+        val effectiveDarkTheme = overrideDarkTheme ?: settings.darkTheme
+        val isDarkTheme = resolveEffectiveDarkTheme(
+            darkTheme = effectiveDarkTheme,
+            isSystemInDarkMode = isSystemInDarkMode ?: true
+        )
 
         val currentThemeName = settings.theme.name
         val currentTheme = try {
@@ -173,7 +170,7 @@ class SettingsModel @Inject constructor(
 
         colorPresetRepository.updateColorPreset(updatedThemePreset)
 
-        val currentPresets = _state.value.colorPresets
+        val currentPresets = _state.value.colorPresets.ifEmpty { allPresets }
         _state.update {
             it.copy(
                 selectedColorPreset = if (themePreset.isSelected) updatedThemePreset else it.selectedColorPreset,
@@ -181,13 +178,17 @@ class SettingsModel @Inject constructor(
             )
         }
     }
-    fun syncThemePresetWithSystemDarkMode(isDarkMode: Boolean) {
+
+    fun syncThemePresetWithSystemDarkMode(
+        isDarkMode: Boolean,
+        darkThemeOverride: DarkTheme? = null
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             cancelColorPresetJobs()
             updateColorColorPresetJob = launch {
                 syncThemePreset(
                     isSystemInDarkMode = isDarkMode,
-                    forcedIsDarkTheme = isDarkMode
+                    overrideDarkTheme = darkThemeOverride
                 )
             }
         }
@@ -290,39 +291,28 @@ class SettingsModel @Inject constructor(
             }
 
             is SettingsEvent.OnRemoveFolder -> {
-                viewModelScope.launch {
-                    if (event.removeBooks) {
-                        val folderUriString = event.uri.toString().removeSuffix("/")
-                        val allBooks = bookRepository.getBooks("")
-                        Log.d("OnRemoveFolder", "Folder URI to match: $folderUriString")
-
-                        val booksToRemove = allBooks.filter { book ->
-                            val bookUri = android.net.Uri.parse(book.filePath)
-                            val treePart = bookUri.path?.substringBefore("/document/")
-
-                            val matches = bookUri.scheme == event.uri.scheme &&
-                                         bookUri.authority == event.uri.authority &&
-                                         treePart != null &&
-                                         treePart.equals(event.uri.path, ignoreCase = true)
-
-                            if (matches) {
-                                Log.d("OnRemoveFolder", "Removing book: ${book.title} (${book.filePath})")
+                viewModelScope.launch(Dispatchers.IO) {
+                    try {
+                        if (event.removeBooks) {
+                            val allBooks = bookRepository.getBooks("")
+                            val booksToRemove = allBooks.filter { book ->
+                                isBookInSafFolder(book.filePath, event.uri)
                             }
-                            matches
-                        }
 
-                        Log.d("OnRemoveFolder", "Books to remove: ${booksToRemove.size}")
+                            Log.d("OnRemoveFolder", "Removing ${booksToRemove.size} books for folder: ${event.uri}")
 
-                        if (booksToRemove.isNotEmpty()) {
-                            bookRepository.deleteBooks(booksToRemove)
+                            if (booksToRemove.isNotEmpty()) {
+                                bookRepository.deleteBooks(booksToRemove)
+                            }
                         }
 
                         permissionRepository.releasePersistableUriPermission(event.uri)
-                    } else {
-                        permissionRepository.releasePersistableUriPermission(event.uri)
+                        LibraryScreen.refreshListChannel.trySend(0)
+                    } finally {
+                        withContext(Dispatchers.Main) {
+                            event.onComplete()
+                        }
                     }
-
-                    LibraryScreen.refreshListChannel.trySend(0)
                 }
             }
 
@@ -971,4 +961,63 @@ class SettingsModel @Inject constructor(
             this.value = function(this.value)
         }
     }
+}
+
+internal fun resolveEffectiveDarkTheme(
+    darkTheme: DarkTheme,
+    isSystemInDarkMode: Boolean
+): Boolean = when (darkTheme) {
+    DarkTheme.ON -> true
+    DarkTheme.OFF -> false
+    DarkTheme.FOLLOW_SYSTEM -> isSystemInDarkMode
+}
+
+/**
+ * Matches whether a book's stored SAF URI belongs to [folderUri], handling:
+ * - folders whose names contain "document" (uses pathSegments, not naive substringBefore("/document/"))
+ * - nested subfolders under a tree URI (document ID prefix with '/' or ':' boundary)
+ * - preventing sibling prefix collisions (e.g., "primary:Books2" does NOT match "primary:Books")
+ */
+internal fun isBookInSafFolder(bookFilePath: String, folderUri: Uri): Boolean {
+    val bookUri = runCatching { Uri.parse(bookFilePath) }.getOrNull() ?: return false
+    if (bookUri.scheme != folderUri.scheme || bookUri.authority != folderUri.authority) {
+        return false
+    }
+
+    val folderSegments = folderUri.pathSegments
+    val bookSegments = bookUri.pathSegments
+    if (folderSegments.isEmpty() || bookSegments.isEmpty()) return false
+
+    val folderTreeId = extractSafSegment(folderSegments, "tree")
+    val folderDocId = extractSafSegment(folderSegments, "document") ?: folderTreeId
+    val bookTreeId = extractSafSegment(bookSegments, "tree")
+    val bookDocId = extractSafSegment(bookSegments, "document") ?: bookTreeId
+
+    if (folderTreeId != null && bookTreeId != null && folderTreeId.equals(bookTreeId, ignoreCase = true)) {
+        // If folderUri also pins a specific subfolder document ID, verify bookDocId is under it
+        if (folderDocId != null && !folderDocId.equals(folderTreeId, ignoreCase = true) && bookDocId != null) {
+            return isDocumentIdWithinFolder(bookDocId, folderDocId)
+        }
+        return true
+    }
+
+    if (folderDocId != null && bookDocId != null) {
+        return isDocumentIdWithinFolder(bookDocId, folderDocId)
+    }
+
+    return false
+}
+
+private fun extractSafSegment(segments: List<String>, marker: String): String? {
+    val idx = segments.indexOf(marker)
+    return if (idx >= 0 && idx + 1 < segments.size) segments[idx + 1] else null
+}
+
+private fun isDocumentIdWithinFolder(bookDocId: String, folderDocId: String): Boolean {
+    val normalizedFolder = folderDocId.trimEnd('/')
+    if (bookDocId.equals(normalizedFolder, ignoreCase = true)) return true
+    if (normalizedFolder.endsWith(":")) {
+        return bookDocId.startsWith(normalizedFolder, ignoreCase = true)
+    }
+    return bookDocId.startsWith("$normalizedFolder/", ignoreCase = true)
 }

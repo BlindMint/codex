@@ -97,6 +97,7 @@ sealed class SettingsEvent {
 
     data class OnRemoveFolder(
         val uri: Uri,
-        val removeBooks: Boolean
+        val removeBooks: Boolean,
+        val onComplete: () -> Unit = {}
     ) : SettingsEvent()
 }
