@@ -73,8 +73,17 @@ class OpdsDownloadModel @Inject constructor(
     }
 
     fun isDownloadDirectoryAccessible(): Boolean {
-        // Check if Codex directory is configured
         return _isCodexDirectoryConfigured.value
+    }
+
+    /**
+     * Suspends until the configured Codex directory state is checked directly, avoiding the
+     * startup race where _isCodexDirectoryConfigured is still false before init{} completes.
+     */
+    suspend fun checkDownloadDirectoryAccessible(): Boolean {
+        val configured = codexDirectoryManager.isConfigured()
+        _isCodexDirectoryConfigured.value = configured
+        return configured
     }
 
     fun removeDownloadFolder() {

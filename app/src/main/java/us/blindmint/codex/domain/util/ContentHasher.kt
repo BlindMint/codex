@@ -11,6 +11,8 @@ import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.jpountz.xxhash.XXHashFactory
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -79,16 +81,26 @@ object ContentHasher {
      */
     suspend fun computePartialHash(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
         context.contentResolver.openInputStream(uri)?.use { input ->
-            val hasher = hashFactory.newStreamingHash64(SEED)
-            val buffer = ByteArray(BUFFER_SIZE)
-            var remaining = PARTIAL_HASH_LIMIT
-            var bytesRead = 0
-            while (remaining > 0 && input.read(buffer, 0, minOf(BUFFER_SIZE, remaining)).also { bytesRead = it } != -1) {
-                hasher.update(buffer, 0, bytesRead)
-                remaining -= bytesRead
-            }
-            hasher.value.toString(16).padStart(16, '0')
+            computePartialHashFromStream(input)
         } ?: throw IOException("Cannot open file: $uri")
+    }
+
+    suspend fun computePartialHash(file: File): String = withContext(Dispatchers.IO) {
+        FileInputStream(file).use { input ->
+            computePartialHashFromStream(input)
+        }
+    }
+
+    private fun computePartialHashFromStream(input: InputStream): String {
+        val hasher = hashFactory.newStreamingHash64(SEED)
+        val buffer = ByteArray(BUFFER_SIZE)
+        var remaining = PARTIAL_HASH_LIMIT
+        var bytesRead = 0
+        while (remaining > 0 && input.read(buffer, 0, minOf(BUFFER_SIZE, remaining)).also { bytesRead = it } != -1) {
+            hasher.update(buffer, 0, bytesRead)
+            remaining -= bytesRead
+        }
+        return hasher.value.toString(16).padStart(16, '0')
     }
 
     fun computeHashFromStream(input: InputStream): String {

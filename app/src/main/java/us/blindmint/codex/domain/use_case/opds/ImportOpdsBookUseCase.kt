@@ -16,6 +16,7 @@ import us.blindmint.codex.domain.file.CachedFileCompat
 import us.blindmint.codex.domain.library.book.BookWithCover
 import us.blindmint.codex.domain.opds.OpdsEntry
 import us.blindmint.codex.domain.opds.OpdsLink
+import us.blindmint.codex.domain.opds.OpdsUrlUtils
 import us.blindmint.codex.domain.repository.BookRepository
 import us.blindmint.codex.domain.repository.OpdsRepository
 import us.blindmint.codex.domain.util.CoverImage
@@ -156,7 +157,8 @@ class ImportOpdsBookUseCase @Inject constructor(
         sourceUrl: String,
         username: String? = null,
         password: String? = null,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        sourceId: Int? = null
     ): ImportOpdsResult = withContext(Dispatchers.IO) {
         if (!codexDirectoryManager.isConfigured()) {
             return@withContext ImportOpdsResult.CodexFolderNotConfigured
@@ -184,7 +186,7 @@ class ImportOpdsBookUseCase @Inject constructor(
                 }
             }
 
-            val result = performImport(opdsEntry, sourceUrl, username, password, onProgress)
+            val result = performImport(opdsEntry, sourceUrl, username, password, onProgress, sourceId)
             if (result != null) {
                 ImportOpdsResult.Success(result)
             } else {
@@ -205,9 +207,10 @@ class ImportOpdsBookUseCase @Inject constructor(
         sourceUrl: String,
         username: String? = null,
         password: String? = null,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        sourceId: Int? = null
     ): BookWithCover? = withContext(Dispatchers.IO) {
-        when (val result = invokeWithResult(opdsEntry, sourceUrl, username, password, onProgress)) {
+        when (val result = invokeWithResult(opdsEntry, sourceUrl, username, password, onProgress, sourceId)) {
             is ImportOpdsResult.Success -> result.bookWithCover
             else -> null
         }
@@ -300,75 +303,46 @@ class ImportOpdsBookUseCase @Inject constructor(
         sourceUrl: String,
         username: String?,
         password: String?,
-        onProgress: ((Float) -> Unit)?
+        onProgress: ((Float) -> Unit)?,
+        sourceId: Int?
     ): BookWithCover? {
         val acquisitionLink = opdsEntry.links.firstOrNull {
             it.rel == "http://opds-spec.org/acquisition" ||
             it.rel?.startsWith("http://opds-spec.org/acquisition/") == true
         }
         if (acquisitionLink == null) {
-            android.util.Log.d("OPDS_DEBUG", "No acquisition link found for book: ${opdsEntry.title}")
-            android.util.Log.d("OPDS_DEBUG", "Available links:")
-            opdsEntry.links.forEach { link ->
-                android.util.Log.d("OPDS_DEBUG", "  Link: rel='${link.rel}', type='${link.type}', href='${link.href}'")
-            }
             return null
         }
-        android.util.Log.d("OPDS_DEBUG", "Found acquisition link: rel='${acquisitionLink.rel}', type='${acquisitionLink.type}', href='${acquisitionLink.href}'")
 
-        val resolvedUrl = try {
-            val resolved = java.net.URI(sourceUrl).resolve(acquisitionLink.href).toString()
-            android.util.Log.d("OPDS_DEBUG", "Resolved acquisition URL: $resolved (from href: ${acquisitionLink.href}, source: $sourceUrl)")
-            resolved
-        } catch (e: Exception) {
-            if (acquisitionLink.href.startsWith("http")) {
-                android.util.Log.d("OPDS_DEBUG", "Using absolute href URL: ${acquisitionLink.href}")
-                acquisitionLink.href
+        val resolvedUrl = OpdsUrlUtils.resolveUrl(sourceUrl, acquisitionLink.href)
+
+        // Stream directly to a temporary file to avoid OOM on large PDF/CBZ downloads
+        val partFile = File(application.cacheDir, "temp_book_${UUID.randomUUID()}.part")
+        var tempFile = partFile
+        try {
+            val suggestedFilename = opdsRepository.downloadBookToFile(
+                url = resolvedUrl,
+                destinationFile = partFile,
+                username = username,
+                password = password,
+                onProgress = onProgress,
+                authOriginUrl = sourceUrl
+            )
+
+            val extension = determineExtension(acquisitionLink.type, acquisitionLink.href, suggestedFilename)
+            val typedTempFile = File(application.cacheDir, "temp_book_${UUID.randomUUID()}$extension")
+            if (partFile.renameTo(typedTempFile)) {
+                tempFile = typedTempFile
             } else {
-                throw Exception("Cannot resolve relative URL: ${acquisitionLink.href}")
-            }
-        }
-
-        val (bookBytes, suggestedFilename) = opdsRepository.downloadBook(resolvedUrl, username, password, onProgress)
-
-        val extension = determineExtension(acquisitionLink.type, acquisitionLink.href, suggestedFilename)
-
-        val tempFile = File(application.cacheDir, "temp_book_${System.currentTimeMillis()}$extension")
-        tempFile.writeBytes(bookBytes)
-        android.util.Log.d("OPDS_DEBUG", "Saved ${bookBytes.size} bytes to temp file: ${tempFile.absolutePath}")
-
-        // Debug: Check if file looks like a ZIP/EPUB
-        try {
-            val firstBytes = bookBytes.take(4).toByteArray()
-            val hexString = firstBytes.joinToString("") { "%02x".format(it) }
-            android.util.Log.d("OPDS_DEBUG", "First 4 bytes of file: $hexString (should be 504b for ZIP)")
-            if (bookBytes.size > 100) {
-                val header = String(bookBytes.take(100).toByteArray(), Charsets.UTF_8)
-                if (header.contains("<html", ignoreCase = true)) {
-                    android.util.Log.e("OPDS_DEBUG", "Downloaded file appears to be HTML, not a book file!")
-                    android.util.Log.d("OPDS_DEBUG", "HTML content preview: ${header.take(200)}")
-                }
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("OPDS_DEBUG", "Error checking file header", e)
-        }
-
-        try {
-            // Parse the file using a direct File-based approach
-            android.util.Log.d("OPDS_DEBUG", "Attempting to parse file: ${tempFile.name} (extension: $extension)")
-
-            // Create a simple wrapper that provides the raw file
-            val simpleCachedFile = object {
-                val rawFile = tempFile
-                val name = tempFile.name
-                val path = tempFile.absolutePath
+                partFile.copyTo(typedTempFile, overwrite = true)
+                partFile.delete()
+                tempFile = typedTempFile
             }
 
             // For EPUB files, parse directly
             val parsedBook = if (extension == ".epub") {
                 parseEpubDirectly(tempFile)
             } else {
-                // For other formats, use the existing parser with a proper CachedFile
                 val cachedFile = CachedFile(
                     context = application,
                     uri = android.net.Uri.fromFile(tempFile),
@@ -381,10 +355,8 @@ class ImportOpdsBookUseCase @Inject constructor(
                 fileParser.parse(cachedFile)
             }
             if (parsedBook == null) {
-                android.util.Log.e("OPDS_DEBUG", "File parser returned null for ${tempFile.name}")
                 return null
             }
-            android.util.Log.d("OPDS_DEBUG", "Successfully parsed book: ${parsedBook.book.title}")
 
             val calibreId = extractCalibreId(acquisitionLink)
             val uuid = calibreId ?: extractUuid(opdsEntry) ?: UUID.randomUUID().toString().take(8)
@@ -397,42 +369,15 @@ class ImportOpdsBookUseCase @Inject constructor(
 
             val bookFolder = if (calibreId != null) {
                 val bookFolderName = "$title ($calibreId)"
-                android.util.Log.d("OPDS_DEBUG", "Using Calibre structure: $authorName/$bookFolderName")
-
-                val authorFolder = codexDirectoryManager.createAuthorFolder(authorName)
-                if (authorFolder == null) {
-                    android.util.Log.e("OPDS_DEBUG", "Failed to create author folder: $authorName")
-                    return null
-                }
-
-                val folder = authorFolder.createDirectory(bookFolderName)
-                if (folder == null) {
-                    android.util.Log.e("OPDS_DEBUG", "Failed to create book folder: $bookFolderName")
-                    return null
-                }
-                folder
+                val authorFolder = codexDirectoryManager.createAuthorFolder(authorName) ?: return null
+                authorFolder.createDirectory(bookFolderName) ?: return null
             } else {
                 val folderName = "${uuid}_$title"
-                android.util.Log.d("OPDS_DEBUG", "Using fallback structure (no calibre_id): $folderName")
-
-                val folder = codexDirectoryManager.createBookFolder(folderName)
-                if (folder == null) {
-                    android.util.Log.e("OPDS_DEBUG", "Failed to create book folder: $folderName")
-                    return null
-                }
-                folder
+                codexDirectoryManager.createBookFolder(folderName) ?: return null
             }
-
-            android.util.Log.d("OPDS_DEBUG", "Successfully created book folder: ${bookFolder.name}")
 
             val bookFilename = sanitizeFilename("$title$extension")
-
-            android.util.Log.d("OPDS_DEBUG", "Creating book file: $bookFilename")
-            val bookFile = bookFolder.createFile("application/octet-stream", bookFilename)
-            if (bookFile == null) {
-                android.util.Log.e("OPDS_DEBUG", "Failed to create book file: $bookFilename")
-                return null
-            }
+            val bookFile = bookFolder.createFile("application/octet-stream", bookFilename) ?: return null
 
             try {
                 application.contentResolver.openOutputStream(bookFile.uri)?.use { output ->
@@ -440,9 +385,8 @@ class ImportOpdsBookUseCase @Inject constructor(
                         input.copyTo(output)
                     }
                 }
-                android.util.Log.i("OPDS_DEBUG", "Saved book to: ${bookFile.uri}")
             } catch (e: Exception) {
-                android.util.Log.e("OPDS_DEBUG", "Failed to copy book file", e)
+                Log.e(TAG, "Failed to copy downloaded book file", e)
                 return null
             }
 
@@ -453,16 +397,19 @@ class ImportOpdsBookUseCase @Inject constructor(
             var coverBitmap: Bitmap? = parsedBook.coverImage
             if (coverUrl != null) {
                 try {
-                    val resolvedCoverUrl = java.net.URI(sourceUrl).resolve(coverUrl).toString()
-                    val coverBytes = opdsRepository.downloadCover(resolvedCoverUrl, username, password)
+                    val resolvedCoverUrl = OpdsUrlUtils.resolveUrl(sourceUrl, coverUrl)
+                    val coverBytes = opdsRepository.downloadCover(
+                        url = resolvedCoverUrl,
+                        username = username,
+                        password = password,
+                        authOriginUrl = sourceUrl
+                    )
                     if (coverBytes != null) {
                         val coverFile = bookFolder.createFile("image/jpeg", "cover.jpg")
                         if (coverFile != null) {
                             application.contentResolver.openOutputStream(coverFile.uri)?.use { output ->
                                 output.write(coverBytes)
                             }
-                            Log.i(TAG, "Saved cover to: ${coverFile.uri}")
-
                             coverBitmap = BitmapFactory.decodeByteArray(coverBytes, 0, coverBytes.size)
                         }
                     }
@@ -471,12 +418,15 @@ class ImportOpdsBookUseCase @Inject constructor(
                 }
             }
 
-            val contentHash = ContentHasher.computeHashFromBytes(bookBytes)
+            // Use the same 64 KB partial xxHash as local/intent imports for cross-source dedup
+            val contentHash = ContentHasher.computePartialHash(tempFile)
             val bookWithPath = parsedBook.book.copy(
                 filePath = bookFile.uri.toString(),
+                opdsSourceId = sourceId,
+                opdsSourceUrl = sourceUrl,
                 opdsCalibreId = calibreId,
                 contentHash = contentHash,
-                fileSize = bookBytes.size.toLong()
+                fileSize = tempFile.length()
             )
             val bookWithMetadata = opdsMetadataMapper.applyOpdsMetadataToBook(bookWithPath, opdsEntry)
 
@@ -487,7 +437,10 @@ class ImportOpdsBookUseCase @Inject constructor(
                 coverImage = coverBitmap ?: parsedBook.coverImage
             )
         } finally {
-            tempFile.delete()
+            partFile.delete()
+            if (tempFile != partFile) {
+                tempFile.delete()
+            }
         }
     }
 

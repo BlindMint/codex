@@ -52,11 +52,11 @@ fun OpdsAddSourceDialog(
     val opdsModel = hiltViewModel<OpdsSourcesModel>()
     val scope = rememberCoroutineScope()
 
-    var name by remember { mutableStateOf(initialName) }
-    var url by remember { mutableStateOf(initialUrl) }
-    var username by remember { mutableStateOf(initialUsername ?: "") }
-    var password by remember { mutableStateOf(initialPassword ?: "") }
-    var passwordVisible by remember { mutableStateOf(false) }
+    var name by remember(showDialog, initialName, initialUrl) { mutableStateOf(initialName) }
+    var url by remember(showDialog, initialName, initialUrl) { mutableStateOf(initialUrl) }
+    var username by remember(showDialog, initialName, initialUrl, initialUsername) { mutableStateOf(initialUsername ?: "") }
+    var password by remember(showDialog, initialName, initialUrl, initialPassword) { mutableStateOf(initialPassword ?: "") }
+    var passwordVisible by remember(showDialog) { mutableStateOf(false) }
     var showRootDirectoryPrompt by remember { mutableStateOf(false) }
 
     if (showDialog) {

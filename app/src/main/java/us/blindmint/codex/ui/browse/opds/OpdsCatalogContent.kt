@@ -72,6 +72,7 @@ import us.blindmint.codex.ui.browse.opds.OpdsBooksGrid
 import us.blindmint.codex.ui.browse.opds.OpdsBookDetailsBottomSheet
 import us.blindmint.codex.data.local.dto.OpdsSourceEntity
 import us.blindmint.codex.domain.opds.OpdsEntry
+import us.blindmint.codex.domain.opds.OpdsUrlUtils
 import us.blindmint.codex.presentation.navigator.LocalNavigator
 import us.blindmint.codex.domain.navigator.Navigator
 import us.blindmint.codex.presentation.core.util.noRippleClickable
@@ -100,6 +101,7 @@ fun OpdsCatalogContent(
     )
     val downloadModel = hiltViewModel<OpdsDownloadModel>()
     val state by model.state.collectAsStateWithLifecycle()
+    val isCodexConfigured by downloadModel.isCodexDirectoryConfigured.collectAsStateWithLifecycle()
 
     var selectedEntryForDetails by remember { mutableStateOf<OpdsEntry?>(null) }
     var showDetailsBottomSheet by remember { mutableStateOf(false) }
@@ -125,9 +127,14 @@ fun OpdsCatalogContent(
     }
 
     LaunchedEffect(url) {
-        android.util.Log.d("OPDS_DEBUG", "LaunchedEffect triggered for URL: $url")
-        val isDownloadAccessible = downloadModel.isDownloadDirectoryAccessible()
+        val isDownloadAccessible = downloadModel.checkDownloadDirectoryAccessible()
         model.loadFeed(source, url ?: source.url, isDownloadAccessible)
+    }
+
+    LaunchedEffect(isCodexConfigured) {
+        if (isCodexConfigured) {
+            model.updateDownloadDirectoryAccessible(true)
+        }
     }
 
     Scaffold(
@@ -289,60 +296,24 @@ fun OpdsCatalogContent(
                             android.util.Log.d("OPDS_DEBUG", "Category tapped: '${entry.title}'")
                             android.util.Log.d("OPDS_DEBUG", "Source URL: ${source.url}")
 
-                            // Find navigation link - try multiple strategies
+                            // Find navigation link - exclude acquisition links (including acquisition/open-access)
                             val link = entry.links.firstOrNull { link ->
-                                link.href?.isNotBlank() == true && (
+                                link.href.isNotBlank() && !isAcquisitionLink(link.rel) && (
                                         link.type?.startsWith("application/atom+xml") == true ||
                                                 link.rel == "subsection" ||
                                                 link.rel == "http://opds-spec.org/subsection" ||
-                                                (link.rel != null && link.rel != "http://opds-spec.org/acquisition" &&
+                                                (link.rel != null &&
                                                         link.rel != "http://opds-spec.org/image/thumbnail" &&
+                                                        link.rel != "http://opds-spec.org/image" &&
                                                         link.rel != "self" && link.rel != "alternate")
                                         )
                             }
 
-                            android.util.Log.d(
-                                "OPDS_DEBUG",
-                                "Found navigation link: ${link?.let { "rel='${it.rel}', href='${it.href}'" } ?: "null"}")
-
                             if (link != null) {
-                                var href = link.href.trim()
-
-                                // Special handling for href ending with "." - double encode to handle server issues
-                                if (href.endsWith(".")) {
-                                    href = href.replace(".", "%252E")
-                                }
-
-                                val fullUrl = if (href.startsWith("http")) {
-                                    href
-                                } else {
-                                    // Manual URL construction to avoid URI.resolve() issues with special chars
-                                    if (href.startsWith("/")) {
-                                        // Absolute path - combine with domain from source URL
-                                        val domain = source.url.substringBefore("/opds").trimEnd('/')
-                                        "$domain$href"
-                                    } else {
-                                        // Relative path - append to source URL
-                                        val baseUrl = source.url.removeSuffix("/")
-                                        "$baseUrl/$href"
-                                    }
-                                }
-                                android.util.Log.d("OPDS_DEBUG", "Final navigation URL: $fullUrl")
-                                android.util.Log.d("OPDS_DEBUG", "About to call navigator.push...")
-                                try {
+                                val fullUrl = OpdsUrlUtils.resolveUrl(state.feedUrl ?: source.url, link.href)
+                                runCatching {
                                     navigator.push(OpdsCategoryScreen(source, fullUrl, entry.title))
-                                    android.util.Log.d(
-                                        "OPDS_DEBUG",
-                                        "navigator.push() completed successfully"
-                                    )
-                                } catch (e: Exception) {
-                                    android.util.Log.e("OPDS_DEBUG", "Error calling navigator.push()", e)
                                 }
-                            } else {
-                                android.util.Log.d(
-                                    "OPDS_DEBUG",
-                                    "No navigation link found for '${entry.title}'"
-                                )
                             }
                         }
                         .padding(horizontal = 18.dp, vertical = 8.dp),
@@ -422,72 +393,18 @@ fun OpdsCatalogContent(
                     )
                 ) {
                     val allCategories = state.feed?.entries?.filter { entry ->
-                        val hasNavigationLinks = entry.links.any { link ->
-                            link.rel == "subsection" ||
-                                    link.rel == "http://opds-spec.org/subsection" ||
-                                    link.type?.startsWith("application/atom+xml") == true ||
-                                    (link.rel != null && link.rel != "http://opds-spec.org/acquisition" &&
-                                            link.rel != "http://opds-spec.org/image/thumbnail" &&
-                                            link.rel != "self" && link.rel != "alternate")
-                        }
-                        val hasAcquisitionLinks =
-                            entry.links.any { it.rel == "http://opds-spec.org/acquisition" }
-                        val hasSelfReferencingLinks = entry.links.any { link ->
-                            link.href?.let { href ->
-                                val resolvedUrl = runCatching {
-                                    URI(source.url).resolve(href).toString()
-                                }.getOrNull()
-                                resolvedUrl != null && (
-                                        resolvedUrl == state.feedUrl ||
-                                                state.feedUrl?.startsWith(resolvedUrl) == true
-                                        )
-                            } ?: false
-                        }
-
-                        val isCategory =
-                            hasNavigationLinks && !hasAcquisitionLinks && !hasSelfReferencingLinks
-
-                        // Debug logging
-                        if (entry.title?.contains("sub", ignoreCase = true) == true || isCategory) {
-                            android.util.Log.d(
-                                "OPDS_DEBUG",
-                                "Entry '${entry.title}' - Navigation: $hasNavigationLinks, Acquisition: $hasAcquisitionLinks, SelfRef: $hasSelfReferencingLinks, IsCategory: $isCategory"
-                            )
-                            entry.links.forEach { link ->
-                                android.util.Log.d(
-                                    "OPDS_DEBUG",
-                                    "  Link: rel='${link.rel}', type='${link.type}', href='${link.href}'"
-                                )
-                            }
-                        }
-
-                        isCategory
+                        isCategoryEntry(entry, state.feedUrl ?: source.url, state.feedUrl)
                     } ?: emptyList()
 
                     val categories = if (showSearch && searchQuery.isNotBlank()) {
                         allCategories.filter { entry ->
-                            entry.title?.contains(searchQuery, ignoreCase = true) == true
+                            entry.title.contains(searchQuery, ignoreCase = true)
                         }
                     } else allCategories
 
-                    android.util.Log.d("OPDS_DEBUG", "Feed URL: ${state.feedUrl}")
-                    android.util.Log.d(
-                        "OPDS_DEBUG",
-                        "Total entries: ${state.feed?.entries?.size ?: 0}"
-                    )
-                    android.util.Log.d("OPDS_DEBUG", "Categories found: ${allCategories.size}")
-                    android.util.Log.d("OPDS_DEBUG", "Categories shown: ${categories.size}")
-
                     val allBooks = state.feed?.entries?.filter { entry ->
-                        entry.links.any { it.rel == "http://opds-spec.org/acquisition" } &&
-                                !entry.links.any { link ->
-                                    link.rel == "subsection" ||
-                                            link.rel == "http://opds-spec.org/subsection" ||
-                                            link.type?.startsWith("application/atom+xml") == true
-                                }
+                        isBookEntry(entry)
                     } ?: emptyList()
-
-                    android.util.Log.d("OPDS_DEBUG", "Books found: ${allBooks.size}")
 
                     val books = if (showSearch && searchQuery.isNotBlank()) {
                         SearchHelper.searchEntries(allBooks, searchQuery)
@@ -584,4 +501,36 @@ fun OpdsCatalogContent(
             )
         }
     }
+}
+
+internal fun isAcquisitionLink(rel: String?): Boolean {
+    return rel == "http://opds-spec.org/acquisition" ||
+        rel?.startsWith("http://opds-spec.org/acquisition/") == true
+}
+
+internal fun isBookEntry(entry: OpdsEntry): Boolean {
+    return entry.links.any { isAcquisitionLink(it.rel) }
+}
+
+internal fun isCategoryEntry(entry: OpdsEntry, baseUrl: String, currentFeedUrl: String?): Boolean {
+    if (isBookEntry(entry)) return false
+
+    val hasNavigationLinks = entry.links.any { link ->
+        link.rel == "subsection" ||
+            link.rel == "http://opds-spec.org/subsection" ||
+            link.type?.startsWith("application/atom+xml") == true ||
+            (link.rel != null &&
+                !isAcquisitionLink(link.rel) &&
+                link.rel != "http://opds-spec.org/image/thumbnail" &&
+                link.rel != "http://opds-spec.org/image" &&
+                link.rel != "self" &&
+                link.rel != "alternate")
+    }
+    if (!hasNavigationLinks) return false
+
+    val hasSelfReferencingLinks = entry.links.any { link ->
+        val resolvedUrl = OpdsUrlUtils.resolveUrl(baseUrl, link.href)
+        currentFeedUrl != null && resolvedUrl == currentFeedUrl
+    }
+    return !hasSelfReferencingLinks
 }

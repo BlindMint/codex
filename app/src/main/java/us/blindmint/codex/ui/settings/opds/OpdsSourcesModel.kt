@@ -357,26 +357,47 @@ class OpdsSourcesModel @Inject constructor(
     }
 
     fun refreshAllBooksFromSource(sourceId: Int, sourceUrl: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
-                val count = refreshAllBooksFromOpdsSource.execute(sourceId) { title, author ->
-                    // Fetch OPDS entry from source for matching books
-                    try {
-                        val feed = opdsRepository.fetchFeed(sourceUrl)
-                        feed.entries.firstOrNull { entry ->
-                            entry.title.equals(title, ignoreCase = true) ||
-                            (title != null && entry.title.contains(title, ignoreCase = true))
-                        }
-                    } catch (e: Exception) {
-                        null
+                val source = opdsSourceDao.getOpdsSourceById(sourceId)
+                val username = CredentialEncryptor.decryptCredential(application, source?.usernameEncrypted)
+                val password = CredentialEncryptor.decryptCredential(application, source?.passwordEncrypted)
+                val effectiveUrl = source?.url ?: sourceUrl
+
+                // Fetch feed ONCE with decrypted credentials rather than unauthenticated per-book
+                val feed = opdsRepository.fetchFeed(effectiveUrl, username, password)
+
+                val count = refreshAllBooksFromOpdsSource.execute(sourceId) { uuid, isbn ->
+                    feed.entries.firstOrNull { entry ->
+                        val matchesUuid = !uuid.isNullOrBlank() && (
+                            entry.id.equals(uuid, ignoreCase = true) ||
+                                entry.identifiers.any { id ->
+                                    id.equals(uuid, ignoreCase = true) ||
+                                        id.removePrefix("urn:uuid:").equals(uuid, ignoreCase = true)
+                                }
+                            )
+                        val matchesIsbn = !isbn.isNullOrBlank() &&
+                            entry.identifiers.any { id ->
+                                id.equals(isbn, ignoreCase = true) ||
+                                    id.removePrefix("urn:isbn:").equals(isbn, ignoreCase = true)
+                            }
+                        matchesUuid || matchesIsbn
                     }
                 }
-                "Refreshed metadata for $count books from OPDS source".apply {
-                    android.widget.Toast.makeText(application, this, android.widget.Toast.LENGTH_SHORT).show()
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        application,
+                        "Refreshed metadata for $count books from OPDS source",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                 }
             } catch (e: Exception) {
-                "Failed to refresh metadata: ${e.message ?: "Unknown error"}".apply {
-                    android.widget.Toast.makeText(application, this, android.widget.Toast.LENGTH_SHORT).show()
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        application,
+                        "Failed to refresh metadata: ${e.message ?: "Unknown error"}",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }

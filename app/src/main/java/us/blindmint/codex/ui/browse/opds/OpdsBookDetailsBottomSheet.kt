@@ -48,6 +48,7 @@ import coil.request.ImageRequest
 import okhttp3.Credentials
 import us.blindmint.codex.R
 import us.blindmint.codex.domain.opds.OpdsEntry
+import us.blindmint.codex.domain.opds.OpdsUrlUtils
 import us.blindmint.codex.presentation.core.components.common.LazyColumnWithScrollbar
 import us.blindmint.codex.presentation.core.components.common.StyledText
 import us.blindmint.codex.presentation.core.components.modal_bottom_sheet.ModalBottomSheet
@@ -78,13 +79,16 @@ fun OpdsBookDetailsBottomSheet(
         rawUrl?.let { resolveUrl(baseUrl, it) }
     }
 
-    // Create ImageRequest with auth headers if credentials are provided
-    val imageRequest = remember(resolvedCoverUrl, username, password) {
+    // Create ImageRequest with auth headers ONLY when resolvedCoverUrl matches baseUrl origin
+    val imageRequest = remember(resolvedCoverUrl, baseUrl, username, password) {
         resolvedCoverUrl?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
                 .apply {
-                    if (!username.isNullOrBlank() && !password.isNullOrBlank()) {
+                    if (!username.isNullOrBlank() &&
+                        !password.isNullOrBlank() &&
+                        OpdsUrlUtils.shouldSendCredentials(url, baseUrl)
+                    ) {
                         addHeader("Authorization", Credentials.basic(username, password))
                     }
                 }

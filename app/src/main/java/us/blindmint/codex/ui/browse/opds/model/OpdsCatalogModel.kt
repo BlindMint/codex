@@ -12,16 +12,19 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.cachedIn
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.Context
 import us.blindmint.codex.data.local.dto.OpdsSourceEntity
 import us.blindmint.codex.data.paging.OpdsPagingSource
 import us.blindmint.codex.data.security.CredentialEncryptor
 import us.blindmint.codex.domain.opds.OpdsEntry
 import us.blindmint.codex.domain.opds.OpdsFeed
+import us.blindmint.codex.domain.opds.OpdsUrlUtils
 import us.blindmint.codex.domain.repository.BookRepository
 import us.blindmint.codex.domain.repository.OpdsRepository
 import us.blindmint.codex.domain.use_case.opds.ImportOpdsBookUseCase
@@ -76,16 +79,19 @@ class OpdsCatalogModel @Inject constructor(
             link.rel == "search" || link.rel == "opensearchdescription"
         }
 
+        val baseUrl = currentFeed.sourceUrl
+            ?: currentFeed.links.firstOrNull { it.rel == "self" }?.href
+            ?: source.url
+
         val searchUrl = if (openSearchLink != null) {
-            openSearchLink.href.replace("{searchTerms}", query)
+            OpdsUrlUtils.buildSearchUrl(baseUrl, openSearchLink.href, query)
         } else {
-            val baseUrl = currentFeed.links.firstOrNull { it.rel == "self" }?.href
-                ?: currentFeed.links.firstOrNull()?.href ?: return null
-            "$baseUrl?q=$query"
+            OpdsUrlUtils.buildSearchUrl(baseUrl, baseUrl, query)
         }
 
-        val username = CredentialEncryptor.decryptCredential(application, source.usernameEncrypted)
-        val password = CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
+        val allowAuth = OpdsUrlUtils.shouldSendCredentials(searchUrl, source.url)
+        val username = if (allowAuth) CredentialEncryptor.decryptCredential(application, source.usernameEncrypted) else null
+        val password = if (allowAuth) CredentialEncryptor.decryptCredential(application, source.passwordEncrypted) else null
 
         return Pager(
             config = PagingConfig(
@@ -106,36 +112,37 @@ class OpdsCatalogModel @Inject constructor(
         ).flow.cachedIn(viewModelScope)
     }
 
-    fun loadFeed(source: OpdsSourceEntity, url: String, isDownloadDirectoryAccessible: Boolean = true) {
-        android.util.Log.d("OPDS_DEBUG", "loadFeed called for URL: $url")
+    fun updateDownloadDirectoryAccessible(accessible: Boolean) {
+        if (_state.value.isDownloadDirectoryAccessible != accessible) {
+            _state.value = _state.value.copy(isDownloadDirectoryAccessible = accessible)
+        }
+    }
 
+    fun loadFeed(source: OpdsSourceEntity, url: String, isDownloadDirectoryAccessible: Boolean = true) {
         if (state.value.feed != null && state.value.feedUrl == url) {
-            android.util.Log.d("OPDS_DEBUG", "Feed already loaded for this URL, skipping")
+            updateDownloadDirectoryAccessible(isDownloadDirectoryAccessible)
             return
         }
-
-        val username = CredentialEncryptor.decryptCredential(application, source.usernameEncrypted)
-        val password = CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
 
         _state.value = _state.value.copy(
             isLoading = true,
             error = null,
             feedUrl = url,
-            isDownloadDirectoryAccessible = isDownloadDirectoryAccessible,
-            username = username,
-            password = password
+            isDownloadDirectoryAccessible = isDownloadDirectoryAccessible
         )
         viewModelScope.launch {
             try {
-                android.util.Log.d("OPDS_DEBUG", "Fetching feed from: $url")
+                val (username, password) = withContext(Dispatchers.IO) {
+                    CredentialEncryptor.decryptCredential(application, source.usernameEncrypted) to
+                        CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
+                }
+                _state.value = _state.value.copy(username = username, password = password)
                 val feed = opdsRepository.fetchFeed(url, username, password)
-                android.util.Log.d("OPDS_DEBUG", "Feed loaded successfully: ${feed.entries?.size ?: 0} entries, title: ${feed.title}")
                 _state.value = _state.value.copy(
                     isLoading = false,
                     feed = feed
                 )
             } catch (e: Exception) {
-                android.util.Log.e("OPDS_DEBUG", "Error loading feed from $url", e)
                 _state.value = _state.value.copy(isLoading = false, error = e.message)
             }
         }
@@ -143,14 +150,13 @@ class OpdsCatalogModel @Inject constructor(
 
     fun downloadBook(entry: OpdsEntry, source: OpdsSourceEntity, onSuccess: () -> Unit) {
         _state.value = _state.value.copy(isDownloading = true, downloadProgress = 0f, downloadError = null)
-        android.util.Log.d("OPDS_DEBUG", "Starting download for book: ${entry.title}")
-
-        val username = CredentialEncryptor.decryptCredential(application, source.usernameEncrypted)
-        val password = CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
 
         viewModelScope.launch {
             try {
-                android.util.Log.d("OPDS_DEBUG", "Calling importOpdsBookUseCase for: ${entry.title}")
+                val (username, password) = withContext(Dispatchers.IO) {
+                    CredentialEncryptor.decryptCredential(application, source.usernameEncrypted) to
+                        CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
+                }
                 val bookWithCover = importOpdsBookUseCase(
                     opdsEntry = entry,
                     sourceUrl = source.url,
@@ -158,31 +164,35 @@ class OpdsCatalogModel @Inject constructor(
                     password = password,
                     onProgress = { progress ->
                         _state.value = _state.value.copy(downloadProgress = progress)
-                    }
+                    },
+                    sourceId = source.id
                 )
                 if (bookWithCover != null) {
-                    android.util.Log.d("OPDS_DEBUG", "Book import successful, saving to database: ${bookWithCover.book.title}")
                     try {
-                        val insertedBookId = bookRepository.insertBook(bookWithCover)
-                        android.util.Log.d("OPDS_DEBUG", "Book saved to database with ID: $insertedBookId")
-
-                        us.blindmint.codex.ui.library.LibraryScreen.refreshListChannel.trySend(0)
-                        android.util.Log.d("OPDS_DEBUG", "Triggered Library refresh")
-
+                        bookRepository.insertBook(bookWithCover)
+                        LibraryScreen.refreshListChannel.trySend(0)
                         _state.value = _state.value.copy(isDownloading = false, downloadProgress = 0f)
-                        android.util.Log.d("OPDS_DEBUG", "Download completed successfully")
                         onSuccess()
                     } catch (e: Exception) {
-                        android.util.Log.e("OPDS_DEBUG", "Failed to save book to database", e)
-                        _state.value = _state.value.copy(isDownloading = false, downloadProgress = 0f, downloadError = "Failed to save book to database")
+                        _state.value = _state.value.copy(
+                            isDownloading = false,
+                            downloadProgress = 0f,
+                            downloadError = "Failed to save book to database"
+                        )
                     }
                 } else {
-                    android.util.Log.e("OPDS_DEBUG", "Book import returned null for: ${entry.title}")
-                    _state.value = _state.value.copy(isDownloading = false, downloadProgress = 0f, downloadError = "Failed to download book")
+                    _state.value = _state.value.copy(
+                        isDownloading = false,
+                        downloadProgress = 0f,
+                        downloadError = "Failed to download book"
+                    )
                 }
             } catch (e: Exception) {
-                android.util.Log.e("OPDS_DEBUG", "Download failed with exception", e)
-                _state.value = _state.value.copy(isDownloading = false, downloadProgress = 0f, downloadError = "Download failed: ${e.message ?: "Unknown error"}")
+                _state.value = _state.value.copy(
+                    isDownloading = false,
+                    downloadProgress = 0f,
+                    downloadError = "Download failed: ${e.message ?: "Unknown error"}"
+                )
             }
         }
     }
@@ -241,7 +251,12 @@ class OpdsCatalogModel @Inject constructor(
 
     fun selectAllBooks() {
         val allBookIds = _state.value.feed?.entries
-            ?.filter { it.links.any { link -> link.rel == "http://opds-spec.org/acquisition" } }
+            ?.filter { entry ->
+                entry.links.any { link ->
+                    link.rel == "http://opds-spec.org/acquisition" ||
+                        link.rel?.startsWith("http://opds-spec.org/acquisition/") == true
+                }
+            }
             ?.map { it.id }
             ?.toSet() ?: emptySet()
         _state.value = _state.value.copy(selectedBooks = allBookIds)
@@ -255,29 +270,30 @@ class OpdsCatalogModel @Inject constructor(
         val selectedEntries = _state.value.feed?.entries?.filter { it.id in _state.value.selectedBooks } ?: emptyList()
         if (selectedEntries.isEmpty()) return
 
-        val username = CredentialEncryptor.decryptCredential(application, source.usernameEncrypted)
-        val password = CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
-
         _state.value = _state.value.copy(isDownloading = true, downloadProgress = 0f)
         viewModelScope.launch {
+            val (username, password) = withContext(Dispatchers.IO) {
+                CredentialEncryptor.decryptCredential(application, source.usernameEncrypted) to
+                    CredentialEncryptor.decryptCredential(application, source.passwordEncrypted)
+            }
             var completed = 0
             val total = selectedEntries.size
 
-            selectedEntries.forEachIndexed { index, entry ->
+            selectedEntries.forEach { entry ->
                 try {
                     val bookWithCover = importOpdsBookUseCase(
                         opdsEntry = entry,
                         sourceUrl = source.url,
                         username = username,
-                        password = password
+                        password = password,
+                        sourceId = source.id
                     )
                     if (bookWithCover != null) {
                         bookRepository.insertBook(bookWithCover)
                     }
                     completed++
                     _state.value = _state.value.copy(downloadProgress = completed.toFloat() / total.toFloat())
-                } catch (e: Exception) {
-                    println("DEBUG: Failed to download book ${entry.title}: ${e.message}")
+                } catch (_: Exception) {
                     completed++
                     _state.value = _state.value.copy(downloadProgress = completed.toFloat() / total.toFloat())
                 }
