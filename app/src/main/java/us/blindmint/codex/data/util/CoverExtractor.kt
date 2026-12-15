@@ -132,9 +132,13 @@ class CoverExtractor @Inject constructor(
     private fun findDocumentSidecar(cachedFile: CachedFile): Bitmap? {
         if (!DocumentsContract.isDocumentUri(context, cachedFile.uri)) return null
         val documentId = DocumentsContract.getDocumentId(cachedFile.uri)
-        val separator = documentId.lastIndexOf('/')
-        if (separator < 0) return null
-        val parentId = documentId.substring(0, separator)
+        val slashIndex = documentId.lastIndexOf('/')
+        val colonIndex = documentId.lastIndexOf(':')
+        val parentId = when {
+            slashIndex >= 0 -> documentId.substring(0, slashIndex)
+            colonIndex >= 0 -> documentId.substring(0, colonIndex + 1)
+            else -> return null
+        }
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(cachedFile.uri, parentId)
         val bookBase = cachedFile.name.substringBeforeLast('.').lowercase()
         val candidates = mutableListOf<Triple<Int, String, String>>()
@@ -207,19 +211,18 @@ class CoverExtractor @Inject constructor(
     suspend fun extractComicPageAsCover(
         cachedFile: CachedFile,
         pageNumber: Int
-    ): Bitmap? {
-        return try {
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        try {
             val archiveReader = us.blindmint.codex.data.parser.comic.ArchiveReader()
             archiveReader.openArchive(cachedFile).use { handle ->
+                // handle.entries is already naturally ordered by NaturalOrderComparator
                 val entries = handle.entries
-                    .filter { us.blindmint.codex.data.parser.comic.ArchiveReader.isImageFile(it.getPath()) }
-                    .sortedBy { it.getPath() }
-                
-                if (pageNumber < 0 || pageNumber >= entries.size) return null
-                
+                if (pageNumber < 0 || pageNumber >= entries.size) return@withContext null
+
                 val entry = entries[pageNumber]
-                val inputStream = handle.getInputStream(entry)
-                android.graphics.BitmapFactory.decodeStream(inputStream)
+                decodeBounded(maxWidth = 800, maxHeight = 1200) {
+                    handle.getInputStream(entry)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to extract comic page as cover", e)

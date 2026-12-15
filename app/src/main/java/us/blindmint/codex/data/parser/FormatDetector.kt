@@ -34,7 +34,8 @@ object FormatDetector {
      * @return The detected Format, or UNKNOWN if not recognized
      */
     fun detect(fileName: String): Format {
-        val extension = fileName.substringAfterLast('.').lowercase()
+        val extension = fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+        if (extension.isEmpty()) return Format.UNKNOWN
         return Format.entries.find { extension in it.extensions }
             ?: Format.UNKNOWN
     }

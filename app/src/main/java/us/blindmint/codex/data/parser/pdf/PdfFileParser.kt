@@ -6,14 +6,15 @@
 
 package us.blindmint.codex.data.parser.pdf
 
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
-import us.blindmint.codex.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import us.blindmint.codex.data.parser.BaseFileParser
 import us.blindmint.codex.data.parser.BookFactory
 import us.blindmint.codex.data.util.CoverExtractor
 import us.blindmint.codex.domain.file.CachedFile
 import us.blindmint.codex.domain.library.book.BookWithCover
-import us.blindmint.codex.domain.ui.UIText
 import javax.inject.Inject
 
 class PdfFileParser @Inject constructor(
@@ -22,27 +23,43 @@ class PdfFileParser @Inject constructor(
 
     override val tag = "PDF Parser"
 
-    override suspend fun parse(cachedFile: CachedFile): BookWithCover? {
-        return safeParse {
-            val document = PDDocument.load(cachedFile.openInputStream())
+    private data class PdfMetadata(
+        val title: String,
+        val authors: List<String>,
+        val description: String?,
+        val pageCount: Int
+    )
 
-            val title = document.documentInformation.title
-                ?: cachedFile.name.substringBeforeLast(".").trim()
-            val authors = document.documentInformation.author.run {
-                if (isNullOrBlank()) emptyList()
-                else listOf(this)
-            }
-            val description = document.documentInformation.subject
-            val pageCount = document.numberOfPages
-
-            document.close()
+    override suspend fun parse(cachedFile: CachedFile): BookWithCover? = withContext(Dispatchers.IO) {
+        safeParse {
+            val metadata = cachedFile.openInputStream()?.use { stream ->
+                PDDocument.load(stream, MemoryUsageSetting.setupMixed(16L * 1024L * 1024L)).use { document ->
+                    val rawTitle = document.documentInformation.title?.trim()
+                    val title = if (!rawTitle.isNullOrBlank()) {
+                        rawTitle
+                    } else {
+                        cachedFile.name.substringBeforeLast(".").trim()
+                    }
+                    val authors = document.documentInformation.author?.trim().run {
+                        if (isNullOrBlank()) emptyList()
+                        else listOf(this)
+                    }
+                    val description = document.documentInformation.subject?.trim()?.ifBlank { null }
+                    PdfMetadata(
+                        title = title,
+                        authors = authors,
+                        description = description,
+                        pageCount = document.numberOfPages
+                    )
+                }
+            } ?: return@safeParse null
 
             BookFactory.createWithDefaults(
-                title = title,
-                authors = authors,
-                description = description,
+                title = metadata.title,
+                authors = metadata.authors,
+                description = metadata.description,
                 filePath = cachedFile.uri.toString(),
-                pageCount = pageCount,
+                pageCount = metadata.pageCount,
                 coverImage = coverExtractor.extractPdfPageAsCover(cachedFile, 0)
             )
         }

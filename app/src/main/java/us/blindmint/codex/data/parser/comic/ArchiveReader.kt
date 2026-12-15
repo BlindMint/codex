@@ -14,9 +14,12 @@ import me.zhanghai.android.libarchive.ArchiveException
 import me.zhanghai.android.libarchive.ArchiveEntry
 import us.blindmint.codex.data.parser.NaturalOrderComparator
 import us.blindmint.codex.domain.file.CachedFile
+import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import java.util.zip.ZipFile
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -36,7 +39,7 @@ class ArchiveReader @Inject constructor() {
     }
 
     fun getArchiveFormat(cachedFile: CachedFile): ArchiveFormat {
-        return when (cachedFile.name.substringAfterLast('.').lowercase()) {
+        return when (cachedFile.name.substringAfterLast('.', missingDelimiterValue = "").lowercase()) {
             "zip", "cbz" -> ArchiveFormat.ZIP
             "rar", "cbr" -> ArchiveFormat.RAR
             "7z", "cb7" -> ArchiveFormat.SEVEN_Z
@@ -47,8 +50,28 @@ class ArchiveReader @Inject constructor() {
     fun openArchive(cachedFile: CachedFile): ArchiveHandle {
         val format = getArchiveFormat(cachedFile)
         return when (format) {
-            ArchiveFormat.ZIP, ArchiveFormat.RAR, ArchiveFormat.SEVEN_Z -> LibArchiveHandle(cachedFile)
+            ArchiveFormat.ZIP -> tryOpenLocalZipFile(cachedFile) ?: LibArchiveHandle(cachedFile)
+            ArchiveFormat.RAR, ArchiveFormat.SEVEN_Z -> LibArchiveHandle(cachedFile)
             ArchiveFormat.UNKNOWN -> throw IllegalArgumentException("Unsupported archive format for file: ${cachedFile.name}")
+        }
+    }
+
+    /**
+     * Uses O(1) ZipFile random access when the CBZ/ZIP is already a direct local file on disk
+     * (avoiding O(N^2) sequential archive scans and full-entry ByteArray heap buffering).
+     * Falls back to mmap-backed LibArchiveHandle for SAF content:// URIs or non-standard ZIPs.
+     */
+    private fun tryOpenLocalZipFile(cachedFile: CachedFile): ArchiveHandle? {
+        val localFile = when (cachedFile.uri.scheme) {
+            "file" -> cachedFile.uri.path?.let(::File)
+            null, "" -> File(cachedFile.path)
+            else -> null
+        }?.takeIf { it.isFile && it.canRead() } ?: return null
+
+        return try {
+            ZipArchiveHandle(localFile)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -97,12 +120,16 @@ class ArchiveReader @Inject constructor() {
             Archive.readFree(archive)
         }
 
-        fun getNextEntry(): LibArchiveEntryInfo? = Archive.readNextHeader(archive).takeUnless { it == 0L }?.let { entryPtr ->
-            val name = ArchiveEntry.pathnameUtf8(entryPtr)
-                ?: ArchiveEntry.pathname(entryPtr)?.decodeToString()
-                ?: return null
-            val isFile = ArchiveEntry.filetype(entryPtr) == ArchiveEntry.AE_IFREG
-            LibArchiveEntryInfo(name, isFile)
+        fun getNextEntry(): LibArchiveEntryInfo? {
+            while (true) {
+                val entryPtr = Archive.readNextHeader(archive)
+                if (entryPtr == 0L) return null
+                val name = ArchiveEntry.pathnameUtf8(entryPtr)
+                    ?: ArchiveEntry.pathname(entryPtr)?.decodeToString()
+                    ?: continue // Skip nameless entries instead of truncating remaining archive entries
+                val isFile = ArchiveEntry.filetype(entryPtr) == ArchiveEntry.AE_IFREG
+                return LibArchiveEntryInfo(name, isFile)
+            }
         }
     }
 
@@ -247,6 +274,103 @@ class ArchiveReader @Inject constructor() {
                 }
             }
         }
+    }
+
+    private class ZipArchiveHandle(file: File) : ArchiveHandle {
+        private val rwLock = ReentrantReadWriteLock()
+        private var zipFile: ZipFile? = ZipFile(file)
+        private val _entries = mutableListOf<ZipArchiveEntryImpl>()
+        private val _allEntryPaths = mutableListOf<String>()
+
+        init {
+            try {
+                val zf = zipFile!!
+                val enumEntries = zf.entries()
+                while (enumEntries.hasMoreElements()) {
+                    val entry = enumEntries.nextElement()
+                    if (!entry.isDirectory) {
+                        val name = entry.name
+                        _allEntryPaths.add(name)
+                        if (isImageFile(name)) {
+                            _entries.add(ZipArchiveEntryImpl(name, entry.size, entry.time))
+                        }
+                    }
+                }
+                _entries.sortWith { a, b ->
+                    NaturalOrderComparator.compare(a.getPath(), b.getPath())
+                }
+            } catch (e: Throwable) {
+                close()
+                throw e
+            }
+        }
+
+        override val entries: List<ComicArchiveEntry>
+            get() = _entries
+
+        override val allEntryPaths: List<String>
+            get() = _allEntryPaths
+
+        override fun getInputStream(entry: ComicArchiveEntry): InputStream? = getInputStream(entry.getPath())
+
+        override fun getInputStream(path: String): InputStream? {
+            val readLock = rwLock.readLock()
+            readLock.lock()
+            val zf = zipFile
+            if (zf == null) {
+                readLock.unlock()
+                return null
+            }
+            val rawStream = try {
+                val zipEntry = zf.getEntry(path)
+                if (zipEntry != null) zf.getInputStream(zipEntry) else null
+            } catch (e: Throwable) {
+                readLock.unlock()
+                throw e
+            }
+            if (rawStream == null) {
+                readLock.unlock()
+                return null
+            }
+            return object : FilterInputStream(rawStream) {
+                @Volatile
+                private var closed = false
+                override fun close() {
+                    if (closed) return
+                    closed = true
+                    try {
+                        super.close()
+                    } finally {
+                        readLock.unlock()
+                    }
+                }
+            }
+        }
+
+        override fun getEntryCount(): Int = _entries.size
+
+        override fun close() {
+            rwLock.write {
+                zipFile?.let {
+                    zipFile = null
+                    try {
+                        it.close()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private class ZipArchiveEntryImpl(
+        private val name: String,
+        private val size: Long,
+        private val mtime: Long
+    ) : ComicArchiveEntry {
+        override fun getPath(): String = name
+        override fun getSize(): Long = size
+        override fun isDirectory(): Boolean = false
+        override fun getMtime(): Long = mtime
     }
 
     private class LibArchiveEntryImpl(val name: String) : ComicArchiveEntry {

@@ -54,12 +54,7 @@ class ComicFileParser @Inject constructor(
                             )
 
                         firstImageEntry?.let { entry ->
-                            archive.getInputStream(entry)?.use { input ->
-                                val options = BitmapFactory.Options().apply {
-                                    inSampleSize = 4
-                                }
-                                BitmapFactory.decodeStream(input, null, options)
-                            }
+                            decodeBoundedCover(archive, entry)
                         }
                     } catch (e: Exception) {
                         Log.w(tag, "Failed to load cover image for ${cachedFile.name}", e)
@@ -77,8 +72,26 @@ class ComicFileParser @Inject constructor(
         }
     }
 
+    private fun decodeBoundedCover(
+        archive: ArchiveReader.ArchiveHandle,
+        entry: ComicArchiveEntry,
+        maxWidth: Int = 800,
+        maxHeight: Int = 1200
+    ): CoverImage? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        archive.getInputStream(entry)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > maxWidth || bounds.outHeight / sampleSize > maxHeight) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return archive.getInputStream(entry)?.use { BitmapFactory.decodeStream(it, null, options) }
+    }
+
     private fun isComicFile(cachedFile: CachedFile): Boolean {
-        val extension = cachedFile.name.substringAfterLast('.').lowercase()
+        val extension = cachedFile.name.substringAfterLast('.', missingDelimiterValue = "").lowercase()
         return extension in supportedExtensions
     }
 
