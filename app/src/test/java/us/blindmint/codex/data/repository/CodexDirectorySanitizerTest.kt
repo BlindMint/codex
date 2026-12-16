@@ -16,6 +16,7 @@ class CodexDirectorySanitizerTest {
     private val dummyDataStore = object : DataStore {
         override suspend fun <T> getNullableData(key: Preferences.Key<T>): T? = null
         override suspend fun getAllData(): Set<Preferences.Key<*>>? = emptySet()
+        override suspend fun getAllPreferences(): Map<String, Any> = emptyMap()
         override suspend fun <T> putData(key: Preferences.Key<T>, value: T) {}
     }
 

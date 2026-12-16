@@ -43,8 +43,12 @@ class BulkImportBooksFromFolder @Inject constructor(
         Log.i(BULK_IMPORT, "Starting bulk import from folder: $folderUri")
 
         val supportedExtensions = provideExtensions()
+        // Ensure any older internal imports/ books have content hashes so they can be promoted
+        // to their on-device folder paths rather than staying stuck in app-private storage.
+        bookRepository.backfillManagedImportHashes()
+
         val existingPathsAndHashes = bookRepository.getAllFilePathsAndHashes()
-        val existingPaths = existingPathsAndHashes.map { it.first.lowercase() }.toHashSet()
+        val existingPaths = existingPathsAndHashes.map { it.first.lowercase() }.toMutableSet()
         var importedCount = 0
 
         val allFiles = getAllFilesFromFolder(folderUri)
@@ -69,31 +73,48 @@ class BulkImportBooksFromFolder @Inject constructor(
         supportedFiles.forEachIndexed { index, cachedFile ->
             currentCoroutineContext().ensureActive()
             try {
-                val nullableBook = fileSystemRepository.getBookFromFile(cachedFile)
-                when (nullableBook) {
-                    is us.blindmint.codex.domain.library.book.NullableBook.NotNull -> {
-                        // Partial hash (first 64 KB) — fast duplicate detection for renamed/moved files.
-                        // Done after parse so files that fail to parse are never hashed.
-                        val contentHash = try {
-                            ContentHasher.computePartialHash(context, cachedFile.uri)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.w(BULK_IMPORT, "Could not hash ${cachedFile.name}: ${e.message}")
-                            ""
-                        }
+                // Fast partial hash (first 64 KB) before parsing so existing duplicates are
+                // skipped cheaply and internal files/imports/ copies are promoted to on-device URIs.
+                val contentHash = try {
+                    ContentHasher.computePartialHash(context, cachedFile.uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(BULK_IMPORT, "Could not hash ${cachedFile.name}: ${e.message}")
+                    ""
+                }
 
-                        if (contentHash.isNotEmpty()) {
-                            val existingByHash = bookRepository.getBookByContentHash(contentHash)
-                            if (existingByHash != null &&
-                                (existingByHash.fileSize <= 0L || cachedFile.size <= 0L || existingByHash.fileSize == cachedFile.size)
-                            ) {
-                                Log.i(BULK_IMPORT, "Skipping duplicate (by hash): ${cachedFile.name}")
+                if (contentHash.isNotEmpty()) {
+                    val existingByHash = bookRepository.getBookByContentHash(contentHash)
+                    if (existingByHash != null &&
+                        (existingByHash.fileSize <= 0L || cachedFile.size <= 0L || existingByHash.fileSize == cachedFile.size)
+                    ) {
+                        if (bookRepository.isManagedImportPath(existingByHash.filePath)) {
+                            val relinked = bookRepository.relinkManagedImportBook(
+                                existingBook = existingByHash,
+                                newFilePath = cachedFile.uri.toString(),
+                                newFileName = cachedFile.name,
+                                contentHash = contentHash,
+                                fileSize = cachedFile.size
+                            )
+                            if (relinked) {
+                                existingPaths.add(cachedFile.uri.toString().lowercase())
+                                importedCount++
+                                Log.i(BULK_IMPORT, "Promoted managed import to on-device path: ${cachedFile.name}")
                                 onProgress(BulkImportProgress(index + 1, supportedFiles.size, cachedFile.name))
                                 return@forEachIndexed
                             }
                         }
 
+                        Log.i(BULK_IMPORT, "Skipping duplicate (by hash): ${cachedFile.name}")
+                        onProgress(BulkImportProgress(index + 1, supportedFiles.size, cachedFile.name))
+                        return@forEachIndexed
+                    }
+                }
+
+                val nullableBook = fileSystemRepository.getBookFromFile(cachedFile)
+                when (nullableBook) {
+                    is us.blindmint.codex.domain.library.book.NullableBook.NotNull -> {
                         val bookWithHash = nullableBook.bookWithCover!!.copy(
                             book = nullableBook.bookWithCover.book.copy(
                                 contentHash = contentHash,
@@ -101,6 +122,7 @@ class BulkImportBooksFromFolder @Inject constructor(
                             )
                         )
                         insertBook.execute(bookWithHash)
+                        existingPaths.add(cachedFile.uri.toString().lowercase())
                         importedCount++
                         Log.i(BULK_IMPORT, "Imported: ${cachedFile.name}")
                         onProgress(BulkImportProgress(index + 1, supportedFiles.size, cachedFile.name))

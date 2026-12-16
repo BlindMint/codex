@@ -129,4 +129,28 @@ interface BookRepository {
      * Used for duplicate detection during import without loading full entities.
      */
     suspend fun getAllFilePathsAndHashes(): List<Pair<String, String>>
+
+    /**
+     * Returns true if [filePath] points to a Codex-managed internal copy under filesDir/imports/.
+     */
+    fun isManagedImportPath(filePath: String): Boolean
+
+    /**
+     * Promotes a book currently backed by a managed internal copy in filesDir/imports/
+     * to point directly to an on-device [newFilePath] (preserving reading progress,
+     * bookmarks, and metadata) and deletes the redundant internal import file.
+     */
+    suspend fun relinkManagedImportBook(
+        existingBook: Book,
+        newFilePath: String,
+        newFileName: String? = null,
+        contentHash: String = "",
+        fileSize: Long = 0L
+    ): Boolean
+
+    /**
+     * Computes and persists partial content hashes for any managed import books whose
+     * contentHash is currently blank so folder scans can match and relink them.
+     */
+    suspend fun backfillManagedImportHashes()
 }

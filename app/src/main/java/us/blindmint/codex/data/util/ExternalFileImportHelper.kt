@@ -127,6 +127,21 @@ object ExternalFileImportHelper {
         return "$sanitizedName.$inferred"
     }
 
+    /**
+     * Returns true if SAF [docId] lies inside (or equals) [treeDocId], respecting both
+     * storage-root (":") and directory ("/") boundaries so "primary:Books2" does not
+     * match "primary:Books".
+     */
+    fun isDocumentIdUnderTree(treeDocId: String, docId: String): Boolean {
+        if (treeDocId.isBlank() || docId.isBlank()) return false
+        if (docId == treeDocId) return true
+        return if (treeDocId.endsWith(":")) {
+            docId.startsWith(treeDocId)
+        } else {
+            docId.startsWith("$treeDocId/")
+        }
+    }
+
     private fun classifyZipArchive(header: ByteArray, copiedFile: File?): String {
         val asciiHeader = String(header, Charsets.ISO_8859_1)
         if ("mimetypeapplication/epub+zip" in asciiHeader) {

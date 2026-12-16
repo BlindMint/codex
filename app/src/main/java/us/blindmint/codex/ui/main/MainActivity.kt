@@ -13,6 +13,7 @@ import android.content.Intent
 import android.database.CursorWindow
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.setContent
@@ -330,10 +331,96 @@ class MainActivity : AppCompatActivity() {
 
         if (uri != null) {
             val intentMimeType = intent?.type
+            val intentFlags = intent?.flags ?: 0
             lifecycleScope.launch(Dispatchers.IO) {
-                processFileImport(uri, intentMimeType)
+                processFileImport(uri, intentMimeType, intentFlags)
             }
         }
+    }
+
+    /**
+     * Resolves a directly readable, persistently accessible on-device URI if possible so files
+     * opened via "Open with Codex" load from their on-device location rather than copying into
+     * app-private files/imports/. Returns null for temporary/one-shot URIs (e.g. email attachments)
+     * that require an internal copy.
+     */
+    private fun resolvePersistentDirectUri(uri: Uri, intentFlags: Int): Uri? {
+        if (uri.scheme == "file") {
+            val localFile = uri.path?.let(::File) ?: return null
+            return if (localFile.exists() && localFile.canRead()) uri else null
+        }
+        if (uri.scheme != "content") return null
+
+        val persisted = contentResolver.persistedUriPermissions
+        if (persisted.any { it.uri == uri && it.isReadPermission }) {
+            return uri
+        }
+
+        // If the document lies inside an already-persisted SAF folder tree, build a tree-backed
+        // document URI so Codex has persistent read access without duplicating the file.
+        if (DocumentsContract.isDocumentUri(this, uri)) {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            if (!docId.isNullOrBlank()) {
+                for (perm in persisted) {
+                    if (!perm.isReadPermission || perm.uri.authority != uri.authority) continue
+                    val treeDocId = runCatching {
+                        DocumentsContract.getTreeDocumentId(perm.uri)
+                    }.getOrNull() ?: continue
+                    if (ExternalFileImportHelper.isDocumentIdUnderTree(treeDocId, docId)) {
+                        val treeBackedUri = runCatching {
+                            DocumentsContract.buildDocumentUriUsingTree(perm.uri, docId)
+                        }.getOrNull() ?: continue
+                        val readable = runCatching {
+                            contentResolver.openInputStream(treeBackedUri)?.use { true } ?: false
+                        }.getOrDefault(false)
+                        if (readable) {
+                            Log.i("MainActivity", "Resolved external URI via persisted folder tree: $treeBackedUri")
+                            return treeBackedUri
+                        }
+                    }
+                }
+            }
+        }
+
+        // Otherwise, if the sender explicitly granted a persistable URI permission, persist it.
+        val isPersistable = (intentFlags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0
+        if (isPersistable) {
+            val persistedNow = try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                true
+            } catch (e: Exception) {
+                Log.d("MainActivity", "URI does not allow persistable read grant: $uri (${e.message})")
+                false
+            }
+            if (persistedNow) {
+                Log.i("MainActivity", "Persisted direct read permission for external URI: $uri")
+                return uri
+            }
+        }
+
+        return null
+    }
+
+    private fun resolveFileSize(uri: Uri): Long {
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).length() } ?: 0L
+        }
+        try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) {
+                        return cursor.getLong(idx)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Could not resolve file size from URI: $uri", e)
+        }
+        return 0L
     }
 
     /**
@@ -360,7 +447,11 @@ class MainActivity : AppCompatActivity() {
             ?: "import_${System.currentTimeMillis()}"
     }
 
-    private suspend fun processFileImport(uri: Uri, intentMimeType: String?) = withContext(Dispatchers.IO) {
+    private suspend fun processFileImport(
+        uri: Uri,
+        intentMimeType: String?,
+        intentFlags: Int = 0
+    ) = withContext(Dispatchers.IO) {
         fileImportMutex.withLock {
             var tempFile: File? = null
             var targetFile: File? = null
@@ -374,6 +465,110 @@ class MainActivity : AppCompatActivity() {
                     rawName = rawName,
                     fallbackBase = "import_${System.currentTimeMillis()}"
                 )
+
+                // Prefer loading directly from the on-device URI whenever persistent read access
+                // is available, avoiding redundant copies into app-private files/imports/.
+                val directUri = resolvePersistentDirectUri(uri, intentFlags)
+                if (directUri != null) {
+                    val directPath = if (directUri.scheme == "file") {
+                        directUri.path ?: directUri.toString()
+                    } else {
+                        directUri.toString()
+                    }
+                    val directSize = resolveFileSize(directUri)
+
+                    val existingDirect = bookRepository.findExistingBook(directPath, sanitizedName, directSize)
+                    if (existingDirect != null) {
+                        fileImportEvents.trySend(
+                            FileImportEvent.OpenBook(
+                                bookId = existingDirect.id,
+                                message = getString(R.string.opening_existing_book, existingDirect.title)
+                            )
+                        )
+                        return@withLock
+                    }
+
+                    val directHash = runCatching {
+                        if (directUri.scheme == "file") {
+                            ContentHasher.computePartialHash(File(directPath))
+                        } else {
+                            ContentHasher.computePartialHash(this@MainActivity, directUri)
+                        }
+                    }.getOrNull().orEmpty()
+
+                    if (directHash.isNotEmpty()) {
+                        val existingByHash = getBookByContentHash.execute(directHash)
+                        if (existingByHash != null &&
+                            (existingByHash.fileSize <= 0L || directSize <= 0L || existingByHash.fileSize == directSize)
+                        ) {
+                            if (bookRepository.isManagedImportPath(existingByHash.filePath)) {
+                                if (bookRepository.relinkManagedImportBook(
+                                        existingBook = existingByHash,
+                                        newFilePath = directPath,
+                                        newFileName = sanitizedName,
+                                        contentHash = directHash,
+                                        fileSize = directSize
+                                    )
+                                ) {
+                                    LibraryScreen.refreshListChannel.trySend(0)
+                                }
+                            }
+                            fileImportEvents.trySend(
+                                FileImportEvent.OpenBook(
+                                    bookId = existingByHash.id,
+                                    message = getString(R.string.opening_existing_book, existingByHash.title)
+                                )
+                            )
+                            return@withLock
+                        }
+                    }
+
+                    val resolvedMime = contentResolver.getType(directUri)
+                    val preferredMime = when {
+                        ExternalFileImportHelper.inferExtensionFromMimeType(resolvedMime) != null -> resolvedMime
+                        else -> intentMimeType
+                    }
+                    val directFileName = ExternalFileImportHelper.ensureSupportedExtension(
+                        sanitizedName = sanitizedName,
+                        mimeType = preferredMime,
+                        header = ByteArray(0),
+                        copiedFile = null
+                    )
+
+                    val directCachedFile = CachedFileCompat.fromUri(
+                        context = this@MainActivity,
+                        uri = directUri,
+                        builder = CachedFileCompat.build(
+                            name = directFileName,
+                            path = directPath,
+                            size = directSize,
+                            isDirectory = false
+                        )
+                    )
+                    val directResult = getBookFromFile.execute(directCachedFile)
+                    if (directResult is NullableBook.NotNull) {
+                        val bookTitle = directResult.bookWithCover!!.book.title
+                        val bookWithDirectPath = directResult.bookWithCover.copy(
+                            book = directResult.bookWithCover.book.copy(
+                                filePath = directPath,
+                                contentHash = directHash,
+                                fileSize = directSize
+                            )
+                        )
+                        insertBook.execute(bookWithDirectPath)
+                        val newBook = bookRepository.getBookByFilePath(directPath)
+                            ?: directHash.takeIf { it.isNotEmpty() }?.let { getBookByContentHash.execute(it) }
+                        if (newBook != null) {
+                            fileImportEvents.trySend(
+                                FileImportEvent.OpenBook(
+                                    bookId = newBook.id,
+                                    message = getString(R.string.book_added, bookTitle)
+                                )
+                            )
+                            return@withLock
+                        }
+                    }
+                }
 
                 val importsDir = File(filesDir, "imports")
                 if (!importsDir.exists()) importsDir.mkdirs()

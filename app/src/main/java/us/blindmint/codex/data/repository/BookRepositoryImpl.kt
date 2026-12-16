@@ -30,6 +30,7 @@ import us.blindmint.codex.domain.library.book.BookWithCover
 import us.blindmint.codex.domain.reader.ReaderText
 import us.blindmint.codex.domain.reader.SpeedReaderWord
 import us.blindmint.codex.domain.repository.BookRepository
+import us.blindmint.codex.domain.util.ContentHasher
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -602,5 +603,108 @@ class BookRepositoryImpl @Inject constructor(
 
     override suspend fun getAllFilePathsAndHashes(): List<Pair<String, String>> {
         return database.getAllFilePathsAndHashes().map { it.filePath to it.contentHash }
+    }
+
+    override fun isManagedImportPath(filePath: String): Boolean {
+        return managedImportFile(filePath) != null
+    }
+
+    override suspend fun relinkManagedImportBook(
+        existingBook: Book,
+        newFilePath: String,
+        newFileName: String?,
+        contentHash: String,
+        fileSize: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        val oldImportFile = managedImportFile(existingBook.filePath) ?: return@withContext false
+        if (managedImportFile(newFilePath) != null) return@withContext false
+
+        val conflict = database.findBookByFilePath(newFilePath)
+        if (conflict != null && conflict.id != existingBook.id) {
+            Log.w(UPDATE_BOOK, "Cannot relink book ${existingBook.id} to $newFilePath: already owned by book ${conflict.id}")
+            return@withContext false
+        }
+
+        val updatedTitle = resolveCleanTitleAfterRelink(
+            currentTitle = existingBook.title,
+            oldImportFileName = oldImportFile.name,
+            newFileName = newFileName
+        )
+
+        val updatedBook = existingBook.copy(
+            title = updatedTitle,
+            filePath = newFilePath,
+            contentHash = contentHash.ifBlank { existingBook.contentHash },
+            fileSize = if (fileSize > 0L) fileSize else existingBook.fileSize
+        )
+
+        updateBook(updatedBook)
+        textCache.remove(existingBook.id)
+        speedReaderWordCache.remove(existingBook.id)
+
+        if (oldImportFile.exists()) {
+            if (oldImportFile.delete()) {
+                Log.i(UPDATE_BOOK, "Deleted redundant managed import file: ${oldImportFile.absolutePath}")
+            } else {
+                Log.w(UPDATE_BOOK, "Could not delete managed import file: ${oldImportFile.absolutePath}")
+            }
+        }
+
+        Log.i(UPDATE_BOOK, "Relinked book ${existingBook.id} ('${updatedBook.title}') to on-device path: $newFilePath")
+        true
+    }
+
+    override suspend fun backfillManagedImportHashes() = withContext(Dispatchers.IO) {
+        val allEntries = database.getAllFilePathsAndHashes()
+        val missingHashImportPaths = allEntries
+            .filter { it.contentHash.isBlank() && managedImportFile(it.filePath) != null }
+            .map { it.filePath }
+
+        if (missingHashImportPaths.isEmpty()) return@withContext
+
+        missingHashImportPaths.forEach { path ->
+            val entity = database.findBookByFilePath(path) ?: return@forEach
+            val file = managedImportFile(path) ?: return@forEach
+            if (!file.exists() || !file.canRead()) return@forEach
+
+            val hash = runCatching { ContentHasher.computePartialHash(file) }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: return@forEach
+            val size = file.length()
+            database.updateBooks(
+                listOf(
+                    entity.copy(
+                        contentHash = hash,
+                        fileSize = if (entity.fileSize > 0L) entity.fileSize else size
+                    )
+                )
+            )
+            Log.d(UPDATE_BOOK, "Backfilled contentHash for managed import book ${entity.id}: ${file.name}")
+        }
+    }
+
+    companion object {
+        /**
+         * If the book's title was auto-generated from the prefixed managed-import filename
+         * (e.g. "1765123456789_Jujutsu Kaisen v30" or "<uuid>_Jujutsu Kaisen v30"),
+         * restore the clean title from [newFileName]; otherwise preserve custom titles.
+         */
+        internal fun resolveCleanTitleAfterRelink(
+            currentTitle: String,
+            oldImportFileName: String,
+            newFileName: String?
+        ): String {
+            val cleanNewTitle = newFileName
+                ?.substringBeforeLast('.')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: return currentTitle
+
+            val oldImportStem = oldImportFileName.substringBeforeLast('.').trim()
+            return if (currentTitle.trim() == oldImportStem) {
+                cleanNewTitle
+            } else {
+                currentTitle
+            }
+        }
     }
 }
